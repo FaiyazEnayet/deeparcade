@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "generated_by": "scripts/model_selection.py",
+  "candidates": [
+    {
+      "name": "cnn_dqn_plain_seed7",
+      "architecture": "cnn_dqn_plain",
+      "seed": 7,
+      "status": "retained",
+      "training_steps": 300000,
+      "training_episodes": 5814,
+      "training_seconds": 408.3,
+      "final_mean100": 9.85,
+      "params": 13795,
+      "artifact": "cnn_dqn_plain_seed7_weights.json",
+      "artifact_sha256": "58a285417c483f5dc19030f3a81f20d3328247f3eda1dd33f21669f5c5e2cddf",
+      "weights_sha256": "f0f7b2c2176a08188112a922901f94a175a2ae66d2a5ceeb6b60ff27a1298056"
+    },
+    {
+      "name": "cnn_dqn_plain_seed8",
+      "architecture": "cnn_dqn_plain",
+      "seed": 8,
+      "status": "retained",
+      "training_steps": 300000,
+      "training_episodes": 5620,
+      "training_seconds": 413.4,
+      "final_mean100": 10.29,
+      "params": 13795,
+      "artifact": "cnn_dqn_plain_seed8_weights.json",
+      "artifact_sha256": "5df6d61b279af757c6ed25f5e4e40f39b9ef07f1752b1f42707a4e1b4adcac98",
+      "weights_sha256": "53f9325c94fd0b5f0fb3c17107f314b7e4f38532f5b8de4dfbab4661644ab68d"
+    },
+    {
+      "name": "cnn_dqn_plain_seed9",
+      "architecture": "cnn_dqn_plain",
+      "seed": 9,
+      "status": "retained",
+      "training_steps": 300000,
+      "training_episodes": 5702,
+      "training_seconds": 794.9,
+      "final_mean100": 9.89,
+      "params": 13795,
+      "artifact": "cnn_dqn_plain_seed9_weights.json",
+      "artifact_sha256": "89e0600087f912ffdc4d1e62bd3807f040d0fb5d1e643d99b194d6e14e66a2b1",
+      "weights_sha256": "1c815a1f392100cb8d078f832e75a6115b61bb6e7633d6eea37386db93381f6f"
+    },
+    {
+      "name": "cnn_dqn_residual_seed7",
+      "architecture": "cnn_dqn_residual",
+      "seed": 7,
+      "status": "retained",
+      "training_steps": 300000,
+      "training_episodes": 5762,
+      "training_seconds": 1253.0,
+      "final_mean100": 11.59,
+      "params": 32291,
+      "artifact": "cnn_dqn_residual_seed7_weights.json",
+      "artifact_sha256": "e89c070faa3ec5c29fe177beca748bd45c053174cf926e55f2b17e40f6994d0f",
+      "weights_sha256": "7203fb896a8a2356ba4f69b84ea7d1f651f1126111a777c2d98617d03249e5d1"
+    },
+    {
+      "name": "cnn_dqn_residual_seed8",
+      "architecture": "cnn_dqn_residual",
+      "seed": 8,
+      "status": "retained",
+      "training_steps": 300000,
+      "training_episodes": 5349,
+      "training_seconds": 1215.6,
+      "final_mean100": 11.61,
+      "params": 32291,
+      "artifact": "cnn_dqn_residual_seed8_weights.json",
+      "artifact_sha256": "8fc391bad7b1f4832b77d3e5e0f4fa9e8357e59c066c38551fc483a84ff8b0d4",
+      "weights_sha256": "7397a065ccbaa03c3dd8e2eedabd82a8f3fa87cee784ad8b5acc02575d693ffa"
+    },
+    {
+      "name": "cnn_dqn_residual_seed9",
+      "architecture": "cnn_dqn_residual",
+      "seed": 9,
+      "status": "retained",
+      "training_steps": 300000,
+      "training_episodes": 5286,
+      "training_seconds": 1142.9,
+      "final_mean100": 13.64,
+      "params": 32291,
+      "artifact": "cnn_dqn_residual_seed9_weights.json",
+      "artifact_sha256": "fa92be4424dbd5e2a9e97b03491bbabb5befcff58f5eb95a7e5eb5155635a944",
+      "weights_sha256": "f79aec3d45f31e80cc2ecdd51006358c1d812543265a6954057e27d5d9e57569"
+    },
+    {
+      "name": "mlp_control_seed7",
+      "architecture": "mlp_control",
+      "seed": 7,
+      "status": "retained",
+      "training_steps": 300000,
+      "training_episodes": 7024,
+      "training_seconds": 242.6,
+      "final_mean100": 4.24,
+      "params": 64387,
+      "artifact": "mlp_control_seed7_weights.json",
+      "artifact_sha256": "79a92d5519c87609f93df869cf1e3a811035409ae03bdff334a6aef7fdb2938c",
+      "weights_sha256": "49fd1f2eccd7c3ff48e6c2260978fd661d01b68176de3e75df9e088f90b4b4bb"
+    },
+    {
+      "name": "mlp_control_seed8",
+      "architecture": "mlp_control",
+      "seed": 8,
+      "status": "retained",
+      "training_steps": 300000,
+      "training_episodes": 6929,
+      "training_seconds": 119.3,
+      "final_mean100": 4.9,
+      "params": 64387,
+      "artifact": "mlp_control_seed8_weights.json",
+      "artifact_sha256": "d735fe98d1418c00ec8f86b08adfc03473cf25bc43c9270e9b9f8bab0e5cb8ff",
+      "weights_sha256": "5b765197abe659de4aec203a6f28b599c5e98a8c81cdd3ff78b604fdcba24a38"
+    },
+    {
+      "name": "mlp_control_seed9",
+      "architecture": "mlp_control",
+      "seed": 9,
+      "status": "retained",
+      "training_steps": 300000,
+      "training_episodes": 7063,
+      "training_seconds": 119.3,
+      "final_mean100": 4.36,
+      "params": 64387,
+      "artifact": "mlp_control_seed9_weights.json",
+      "artifact_sha256": "c9b72919f6aad1a9377cc61bdab041cfd869f59371e45b0a4ee919408e0ae47b",
+      "weights_sha256": "b3b16c6053803f8c6ecee58ac86b9dd4d03736e0d8a0f1601742bf5aabcbd87b"
+    }
+  ],
+  "comparators": [
+    {
+      "name": "mlp_frozen",
+      "role": "comparator",
+      "artifact": "dqn_weights.json",
+      "artifact_sha256": "b171d8a20e99e2ad4c472f03a940c83399570eb04f253d8da4aa299df57c7861"
+    },
+    {
+      "name": "rookie",
+      "role": "comparator",
+      "artifact": "qtable.json",
+      "artifact_sha256": "f46fb1a226996381ed478eaec199c8691b17bf63ee42063b1222368dc49346d6"
+    },
+    {
+      "name": "greedy",
+      "role": "comparator",
+      "artifact": null
+    }
+  ],
+  "excluded": []
+}
