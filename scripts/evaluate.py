@@ -79,6 +79,21 @@ class DQNPolicy:
 
         self.net, self.checkpoint_info = load_checkpoint(weights_json_path)
 
+    def q_values(self, env):
+        """Q-values for the three actions on this state, as floats.
+
+        The same forward pass act() argmaxes over, exposed so an
+        ensemble can average Q-values across member nets instead of
+        voting on actions. act() is unchanged.
+        """
+        import torch
+
+        from scripts.train_dqn import encode_dqn
+
+        with torch.no_grad():
+            q = self.net(torch.from_numpy(encode_dqn(env)).unsqueeze(0))
+        return [float(v) for v in q[0].tolist()]
+
     def act(self, env):
         import numpy as np
         import torch
@@ -108,6 +123,21 @@ class CNNDQNPolicy:
         self.net, self.checkpoint_info = load_cnn_checkpoint(
             weights_json_path_or_doc)
         self._encode = encode_cnn_dqn
+
+    def q_values(self, env):
+        """Q-values for the three actions on this state, as floats.
+
+        The same forward pass act() argmaxes over, exposed so an
+        ensemble can average Q-values across member nets instead of
+        voting on actions. act() is unchanged.
+        """
+        import torch
+
+        spatial, heading = self._encode(env)
+        with torch.no_grad():
+            q = self.net(torch.from_numpy(spatial).unsqueeze(0),
+                         torch.from_numpy(heading).unsqueeze(0))
+        return [float(v) for v in q[0].tolist()]
 
     def act(self, env):
         import numpy as np
