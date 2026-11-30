@@ -2,6 +2,23 @@
 
 This is the "Grandmaster" tier: no training, just lookahead. It works in any
 mode (classic, maze) because it searches the actual game dynamics.
+
+Open-loop stochastic tree (retained approximation): food respawns inside
+the tree are sampled from one shared RNG stream instead of being modeled
+as chance nodes, so the same state and action can lead to different
+successors across simulations and the tree values average over the
+sampled food placements. A chance-node expansion would multiply the
+branching factor by the number of free cells, so the sampled form is
+kept deliberately and stated here.
+
+Two further behaviors are retained as-is and stated here rather than
+hidden. First, a win inside the tree or a rollout keeps stepping on the
+full board with the historical no-food sentinel (-1, -1); it can score
+nothing further, so the values are unaffected, and the draw pattern is
+preserved for the frozen search records. The transition function itself
+reports the win with outcome "win" (see _step_state). Second, the
+timeout is modeled from the environment step count, so the search stops
+valuing food it can no longer reach before the limit.
 """
 
 from __future__ import annotations
@@ -12,6 +29,13 @@ import random
 from .snake import DIRS, LEFT, RIGHT, STRAIGHT
 
 ACTIONS = (STRAIGHT, LEFT, RIGHT)
+
+# No-food sentinel kept inside search after a full-board eat. The
+# engine reports food None on a win; the transition function reports
+# this sentinel instead, with outcome "win", so the search draw
+# pattern, and therefore every recorded search value, stays exactly
+# as it was. See _step_state().
+_NO_FOOD = (-1, -1)
 
 
 def _rel_heading(heading, action):
@@ -51,6 +75,9 @@ class MCTSPlayer:
         return (r, c) in body_set or (r, c) in walls
 
     def _greedy_rollout_action(self, body, food, heading, walls, w, h):
+        if food is None:
+            # Won state: no target and no legal rollout move.
+            return None
         hr, hc = body[-1]
         body_set = set(body)
         best, best_d = None, None
@@ -60,7 +87,10 @@ class MCTSPlayer:
             dr, dc = DIRS[hh]
             nr, nc = hr + dr, hc + dc
             tail = body[0]
-            occ = body_set - {tail}
+            # The tail vacates only when this move does not eat; a move
+            # onto the tail cell that eats is lethal, so the tail stays
+            # occupied exactly when the target cell holds the food.
+            occ = body_set - {tail} if (nr, nc) != food else body_set
             if not (0 <= nr < h and 0 <= nc < w) or (nr, nc) in occ \
                     or (nr, nc) in walls:
                 continue
@@ -74,30 +104,54 @@ class MCTSPlayer:
             return self.rng.choice(safe)
         return None
 
-    def _step_state(self, body, food, heading, walls, w, h, action, rng):
-        """Apply action to a lightweight state. Returns (body, food, heading, ate, dead)."""
+    def _step_state(self, body, food, heading, walls, w, h, action, rng,
+                    steps=0, max_steps=None):
+        """Apply action to a lightweight state.
+
+        Returns (body, food, heading, ate, dead, outcome), mirroring
+        SnakeEnv.step transition by transition: the tail vacates
+        unless the move eats, moving into the tail cell while eating
+        is lethal, walls and bounds kill, and eating the last food on
+        a full board is a win. outcome is None for a live step,
+        "death" on a collision, "win" when the board fills, and
+        "timeout" when the step reaches max_steps. Death is checked
+        before the win and the timeout, and the win before the
+        timeout, in the same order as SnakeEnv.step. steps counts the
+        steps already taken, so this call performs step steps + 1;
+        max_steps None means no time limit.
+
+        One representation differs from the engine and is kept
+        deliberately: on a win the engine reports food None, while
+        this function reports the historical sentinel (-1, -1), so
+        the search draw pattern stays exactly as recorded. The win
+        itself is unambiguous from outcome == "win".
+        """
         heading = _rel_heading(heading, action)
         hr, hc = body[-1]
         dr, dc = DIRS[heading]
         nr, nc = hr + dr, hc + dc
-        ate = (nr, nc) == food
+        ate = food is not None and (nr, nc) == food
         occ = set(body)
         if not ate:
             occ.discard(body[0])
         if not (0 <= nr < h and 0 <= nc < w) or (nr, nc) in occ or (nr, nc) in walls:
-            return body, food, heading, False, True
+            return body, food, heading, False, True, "death"
         body = body + [(nr, nc)]
         if ate:
             occ = set(body)
             free = [(r, c) for r in range(h) for c in range(w)
                     if (r, c) not in occ and (r, c) not in walls]
-            food = rng.choice(free) if free else (-1, -1)
+            if not free:
+                return body, _NO_FOOD, heading, True, False, "win"
+            food = rng.choice(free)
         else:
             body = body[1:]
-        return body, food, heading, ate, False
+        if max_steps is not None and steps + 1 >= max_steps:
+            return body, food, heading, ate, False, "timeout"
+        return body, food, heading, ate, False, None
 
     def _rollout(self, body, food, heading, walls, w, h, rng, disc0=1.0,
-                 gamma=0.95):
+                 gamma=0.95, steps=0, max_steps=None):
         """Greedy rollout with discounted return.
 
         value = sum_t gamma^t * [food eaten at step t]. Discounting makes the
@@ -105,19 +159,36 @@ class MCTSPlayer:
         Without it, a competent greedy rollout washes out all value differences.
         disc0 lets the caller align the rollout's discount with rewards already
         accumulated along the tree path.
+
+        A won starting state (food None) scores nothing further and
+        returns at once, so no rollout step runs past a win reached
+        before the rollout and no error is raised. A win reached
+        inside a rollout keeps stepping on the full board with the
+        historical sentinel (see _step_state); it can score nothing
+        further, so the values are unaffected, and the draw pattern
+        is preserved. The rollout also stops at the step limit,
+        mirroring the engine timeout, so it never values food past
+        the time left. Food eaten on the timeout step itself still
+        counts, exactly as the engine pays it.
         """
+        if food is None:
+            return 0.0
         disc, value = disc0, 0.0
         for _ in range(self.rollout_steps):
             mv = self._greedy_rollout_action(body, food, heading, walls, w, h)
             if mv is None:
                 break
             a, hh, nr, nc = mv
-            body, food, heading, ate, dead = self._step_state(
-                body, food, heading, walls, w, h, a, rng)
+            body, food, heading, ate, dead, outcome = self._step_state(
+                body, food, heading, walls, w, h, a, rng,
+                steps=steps, max_steps=max_steps)
+            steps += 1
             if dead:
                 break
             if ate:
                 value += disc
+            if outcome == "timeout":
+                break
             disc *= gamma
         return value
 
@@ -134,51 +205,81 @@ class MCTSPlayer:
         return best
 
     def search(self, env, walls=frozenset()):
-        """Return the best relative action from the env's current state."""
+        """Return the best relative action from the env's current state.
+
+        Food respawns inside the tree are sampled from the one shared
+        RNG stream (the open-loop stochastic tree approximation stated
+        at the top of this module): no chance nodes are built, so the
+        same state and action can lead to different successors across
+        simulations. A fixed player seed reproduces the same search
+        exactly.
+
+        The search is refused on a finished episode, matching the
+        engine, which raises on step() after the episode ends.
+        """
+        if env.done or env.food is None:
+            raise RuntimeError(
+                "search() called on finished episode; call reset() first")
         w, h = env.width, env.height
         root_body = tuple(env.body)
         root_food = env.food
         root_heading = env.heading
         rng = self.rng
+        max_steps = env.max_steps
 
         root = _Node(None, None)
         gamma = 0.95
         for _ in range(self.simulations):
             # --- selection ---
+            # Every simulation replays from the root state, so the
+            # step count restarts at the environment step count.
+            steps = env.steps
             node = root
             body = list(root_body)
             food = root_food
             heading = root_heading
             dead = False
+            outcome = None
             # Accumulate discounted immediate rewards along the tree path so
             # food eaten inside the tree is credited (not just rollout food).
             path_value, disc = 0.0, 1.0
-            while node.children and not node.untried and not dead:
+            while node.children and not node.untried and not dead \
+                    and outcome != "timeout":
                 a = self._uct(node)
                 node = node.children[a]
-                body, food, heading, ate, dead = self._step_state(
-                    body, food, heading, walls, w, h, a, rng)
+                body, food, heading, ate, dead, outcome = self._step_state(
+                    body, food, heading, walls, w, h, a, rng,
+                    steps=steps, max_steps=max_steps)
+                steps += 1
                 if ate:
                     path_value += disc
                 disc *= gamma
             # --- expansion ---
-            if not dead and node.untried:
+            if not dead and outcome != "timeout" and node.untried:
                 a = node.untried.pop(rng.randrange(len(node.untried)))
                 child = _Node(node, a)
                 node.children[a] = child
                 node = child
-                body, food, heading, ate, dead = self._step_state(
-                    body, food, heading, walls, w, h, a, rng)
+                body, food, heading, ate, dead, outcome = self._step_state(
+                    body, food, heading, walls, w, h, a, rng,
+                    steps=steps, max_steps=max_steps)
+                steps += 1
                 if ate:
                     path_value += disc
                 disc *= gamma
             # --- simulation ---
-            if dead:
+            if dead or outcome == "timeout":
                 value = path_value
             else:
+                # A win inside the tree keeps the historical no-food
+                # sentinel, so the rollout below runs exactly as it
+                # always has (it can score nothing further on a full
+                # board). Only a genuinely won starting state, food
+                # None, is refused above and returns 0.0 in _rollout.
                 value = path_value + self._rollout(body, food, heading, walls,
-                                                  w, h, rng, disc0=disc,
-                                                  gamma=gamma)
+                                                   w, h, rng, disc0=disc,
+                                                   gamma=gamma, steps=steps,
+                                                   max_steps=max_steps)
             # --- backprop ---
             while node is not None:
                 node.visits += 1
