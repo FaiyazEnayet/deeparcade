@@ -1,0 +1,22 @@
+{
+  "steps": 300000,
+  "episodes": 5702,
+  "seed": 9,
+  "seconds": 453.838,
+  "final_mean100": 9.89,
+  "encoder": "base",
+  "config": {
+    "channels": [
+      16,
+      32
+    ],
+    "kernel": 3,
+    "residual": false,
+    "pool_size": 2,
+    "hidden": 64,
+    "encoder": "base"
+  },
+  "params": 13795,
+  "decisions_per_second": 661.0,
+  "hardware": "cpu"
+}

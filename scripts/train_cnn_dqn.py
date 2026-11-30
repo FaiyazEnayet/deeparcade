@@ -30,6 +30,7 @@ import torch.nn as nn
 
 from narcade.experiment_seeds import training_env_key
 from narcade.models import (
+    CNN_ENCODER_VARIANTS,
     CNNDQN,
     CNNConfig,
     encode_cnn_dqn,
@@ -60,16 +61,27 @@ CONFIG_PRESETS = {
 }
 
 
-def train_cnn_dqn(steps=300000, seed=7, config=None, verbose=True):
+def train_cnn_dqn(steps=300000, seed=7, config=None, verbose=True,
+                  snapshot_at=(), snapshots=None):
     """Q-learning run with the CNN, mirroring train_dqn step for step.
 
     Returns (policy_net, scores100, rewards100, meta). meta carries
     steps, episodes, seed, seconds, final_mean100, the config, the
     parameter count, and decisions-per-second (environment steps over
     training wall time).
+
+    The encoder comes from config.encoder (a CNN_ENCODER_VARIANTS
+    key, default "base"); every other protocol constant is shared
+    with the base arm, so arms differ only in their input encoding.
+    snapshot_at lists training steps at which a deep copy of the
+    policy state dict is stored into the caller-supplied snapshots
+    dict (a run is deterministic in its seed, so a snapshot at step
+    k is the net a k-step run with the same seed would have ended
+    with). The return value is unchanged.
     """
     if config is None:
         config = CNNConfig()
+    encode_fn = CNN_ENCODER_VARIANTS[config.encoder]["encode"]
     t0 = time.time()
     torch.manual_seed(seed)
     rng = random.Random(seed)
@@ -90,7 +102,7 @@ def train_cnn_dqn(steps=300000, seed=7, config=None, verbose=True):
     update_every = UPDATE_EVERY
 
     env = SnakeEnv(seed=seed)
-    s_spatial, s_heading = encode_cnn_dqn(env)
+    s_spatial, s_heading = encode_fn(env)
     ep_reward, ep_score = 0.0, 0
     scores100, rewards100 = [], []
     b_scores, b_rewards = [], []
@@ -108,7 +120,7 @@ def train_cnn_dqn(steps=300000, seed=7, config=None, verbose=True):
                 )
                 a = int(q.argmax(1).item())
         s2, r, done, _ = env.step(a)
-        s2_spatial, s2_heading = encode_cnn_dqn(env)
+        s2_spatial, s2_heading = encode_fn(env)
         replay.append((s_spatial, s_heading, a, r, s2_spatial, s2_heading, done))
         if len(replay) > replay_max:
             del replay[:replay_max // 10]
@@ -125,8 +137,14 @@ def train_cnn_dqn(steps=300000, seed=7, config=None, verbose=True):
                     print(f"ep {n_ep:6d} step {step:7d} mean100={scores100[-1]:5.2f} "
                           f"eps={eps:.3f}", flush=True)
             env = SnakeEnv(seed=training_env_key(seed, n_ep))
-            s_spatial, s_heading = encode_cnn_dqn(env)
+            s_spatial, s_heading = encode_fn(env)
             ep_reward, ep_score = 0.0, 0
+
+        if snapshots is not None and step in snapshot_at:
+            snapshots[step] = {
+                k: v.detach().cpu().clone()
+                for k, v in policy_net.state_dict().items()
+            }
 
         if len(replay) >= WARMUP_STEPS and step % update_every == 0:
             idx = rng.sample(range(len(replay)), batch)
@@ -159,6 +177,7 @@ def train_cnn_dqn(steps=300000, seed=7, config=None, verbose=True):
             # which one-decimal rounding reported as exactly 0.0.
             "seconds": round(seconds, 3),
             "final_mean100": scores100[-1] if scores100 else 0.0,
+            "encoder": config.encoder,
             "config": config.to_dict(),
             "params": policy_net.num_params(),
             "decisions_per_second": round(steps / seconds, 1)
@@ -185,20 +204,28 @@ def main():
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--config-name", default="plain",
                     choices=sorted(CONFIG_PRESETS))
+    ap.add_argument("--encoder", default="base",
+                    choices=sorted(CNN_ENCODER_VARIANTS),
+                    help="input encoding variant from the R-01 registry")
     ap.add_argument("--out", default=RUNS)
     args = ap.parse_args()
-    config = CONFIG_PRESETS[args.config_name]
+    preset = CONFIG_PRESETS[args.config_name]
+    config = CNNConfig(channels=preset.channels, kernel=preset.kernel,
+                       residual=preset.residual,
+                       pool_size=preset.pool_size, hidden=preset.hidden,
+                       encoder=args.encoder)
     os.makedirs(args.out, exist_ok=True)
     net, scores, rewards, meta = train_cnn_dqn(
         steps=args.steps, seed=args.seed, config=config)
-    stem = f"cnn_dqn_{args.config_name}_seed{args.seed}"
+    stem = f"cnn_dqn_{args.config_name}_{args.encoder}_seed{args.seed}"
     torch.save(net.state_dict(), os.path.join(args.out, f"{stem}.pt"))
     commit = _git_commit()
     doc = export_cnn_weights(
         net,
         config=config,
         training_args={"steps": args.steps, "seed": args.seed,
-                       "config": args.config_name},
+                       "config": args.config_name,
+                       "encoder": args.encoder},
         data_key_range={"episode_seeds": [args.seed,
                                           args.seed + meta["episodes"] - 1]},
         code_commit=commit,

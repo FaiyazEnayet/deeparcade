@@ -237,6 +237,24 @@ class SnakeEnv:
     def occupied(self):
         return set(self.body)
 
+
+def vacancy_schedule(body):
+    """Normalized time-to-vacate for each body cell.
+
+    ``body`` is ordered tail-first (index 0 is the tail, index -1 the
+    head), as stored on SnakeEnv. On a non-eating move the tail cell
+    vacates, so the segment at index ``i`` vacates after ``i + 1``
+    non-eating moves. The returned value is ``(i + 1) / len(body)``,
+    in (0, 1]: the tail is the smallest, the head the largest. Eating
+    pauses the schedule for one move (the tail is kept), so these are
+    the no-eating times; that is exactly the schedule the plain
+    occupancy encoding hides from the network.
+    """
+    n = len(body)
+    if n == 0:
+        return {}
+    return {(r, c): (i + 1) / n for i, (r, c) in enumerate(body)}
+
     def render_ascii(self):
         rows = []
         occ = set(self.body)

@@ -52,6 +52,8 @@ Every one of those differences has a 95% confidence interval far from zero. Agai
 
 Seeing the board as a spatial input, rather than a flat vector, is worth a lot. The residual CNN reaches parity with the tabular and heuristic baselines, with seed scores spanning 16.82 to 21.86, and the dashboard shows all three trained seeds next to the seed 9 policy the browser plays, so the full range behind that parity is on view.
 
+The plain occupancy planes hide the order of the body, so two states can look identical while one move is safe in one and fatal in the other. A follow-up study (`runs/r01_tail_age_study.json`) tested encodings that carry the order, all trained under the same protocol and seeds as the plain CNN: a tail-position channel, a tail channel plus a normalized segment-age channel recording how many moves pass before each body cell vacates, and a head-relative crop. On 200 fresh paired test episodes per seed, the tail channel helps clearly (mean 15.20 against 12.88 for the plain CNN, paired difference +2.33 with a 95% interval of +1.70 to +2.95), the segment-age channel shows no measurable difference (+0.42, interval -0.24 to +1.08), and the crop hurts badly (mean 4.12, paired difference -8.76, interval -9.29 to -8.23). The tail arm is also ahead at both snapshot checks on validation episodes (7.38 at 100,000 steps and 12.61 at 200,000, against 6.33 and 11.70 for the plain CNN), while the crop never reaches either score threshold. The shipped game is unchanged: the browser still plays the residual CNN seed 9 policy.
+
 ## Training and inference
 
 | Final training mean-100 score | Seed 7 | Seed 8 | Seed 9 |
