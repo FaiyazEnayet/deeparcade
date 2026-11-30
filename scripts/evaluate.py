@@ -118,11 +118,20 @@ class CNNDQNPolicy:
     """
 
     def __init__(self, weights_json_path_or_doc):
-        from narcade.models import encode_cnn_dqn, load_cnn_checkpoint
+        from narcade.models import (
+            CNN_ENCODER_VARIANTS,
+            load_cnn_checkpoint,
+        )
 
         self.net, self.checkpoint_info = load_cnn_checkpoint(
             weights_json_path_or_doc)
-        self._encode = encode_cnn_dqn
+        # The encoder travels with the checkpoint (R-01 registry):
+        # the policy encodes with the variant the weights were
+        # trained under, never with the base encoder by default.
+        # Documents written before variants existed carry no variant
+        # and load as "base" through the checkpoint info.
+        variant = self.checkpoint_info["encoder"].get("variant", "base")
+        self._encode = CNN_ENCODER_VARIANTS[variant]["encode"]
 
     def q_values(self, env):
         """Q-values for the three actions on this state, as floats.

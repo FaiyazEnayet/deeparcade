@@ -9,9 +9,13 @@ conditions. It does not assume the CNN will win.
 The CNN reads the same 12x12 board as three spatial channels (head,
 body, food) plus heading as conditioning, and outputs three Q-values.
 The encoder is small and configurable, with residual and non-residual
-candidates; no layer layout is claimed best in advance. Normalized
-coordinate channels and head-relative cropping are separate variants
-reserved for later items, not folded into this arm.
+candidates; no layer layout is claimed best in advance. The plain
+occupancy planes hide the order of the body, so the tail-vacancy
+schedule is invisible to the network; the encoder variants in
+``CNN_ENCODER_VARIANTS`` (Stage 3 deeparcade R-01) carry that order
+explicitly, as a tail-position channel, a normalized segment-age /
+time-to-vacate channel, and a head-relative crop. Normalized
+coordinate channels stay reserved for a later item.
 
 The MLP in scripts/train_dqn.py is untouched: this module is additive,
 and the frozen MLP baseline keeps its own checkpoint format. CNN
@@ -34,6 +38,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from narcade.snake import vacancy_schedule
 
 N_ACTIONS = 3
 BOARD = 12
@@ -63,6 +69,65 @@ class CNNCheckpointError(ValueError):
     """
 
 
+def encode_cnn_dqn_tail(env):
+    """Base planes plus an explicit tail-position channel.
+
+    Returns (spatial, heading): spatial is a float32 (4, 12, 12)
+    array whose first three planes are exactly encode_cnn_dqn's
+    (head, body, food) and whose fourth plane is 1.0 at the tail cell
+    (body[0]) and 0 elsewhere. The tail is the cell that vacates on
+    the next non-eating move, so this one channel names the head of
+    the vacancy schedule.
+    """
+    spatial, heading = encode_cnn_dqn(env)
+    tail = np.zeros((1, 12, 12), dtype=np.float32)
+    tr, tc = env.body[0]
+    tail[0, tr, tc] = 1.0
+    return np.concatenate([spatial, tail], axis=0), heading
+
+
+def encode_cnn_dqn_age(env):
+    """Base planes plus tail position and segment-age channels.
+
+    Returns (spatial, heading): spatial is a float32 (5, 12, 12)
+    array whose first three planes are exactly encode_cnn_dqn's,
+    whose fourth plane is the tail-position channel of
+    encode_cnn_dqn_tail, and whose fifth plane is the normalized
+    time-to-vacate from narcade.snake.vacancy_schedule: (i + 1) /
+    len(body) on the cell of the segment at body index i, 0 on empty
+    cells. The head cell reads 1.0 and the tail cell 1 / len(body),
+    so the whole vacancy schedule is visible in one plane.
+    """
+    spatial, heading = encode_cnn_dqn_tail(env)
+    age = np.zeros((1, 12, 12), dtype=np.float32)
+    for (r, c), value in vacancy_schedule(env.body).items():
+        age[0, r, c] = value
+    return np.concatenate([spatial, age], axis=0), heading
+
+
+def encode_cnn_dqn_crop(env):
+    """Base planes translated so the head sits at the board centre.
+
+    Returns (spatial, heading): spatial is a float32 (3, 12, 12)
+    array holding the head, body and food planes of encode_cnn_dqn
+    shifted by (6 - head_row, 6 - head_col), so the head cell lands
+    at (6, 6). Cells that fall outside the board are dropped and the
+    vacated frame cells stay 0; nothing wraps. The heading one-hot
+    is unchanged: the frame is head-relative in position only, and
+    the network still sees the absolute heading.
+    """
+    spatial, heading = encode_cnn_dqn(env)
+    hr, hc = env.body[-1]
+    dr, dc = 6 - hr, 6 - hc
+    out = np.zeros((3, 12, 12), dtype=np.float32)
+    for r in range(12):
+        for c in range(12):
+            r2, c2 = r + dr, c + dc
+            if 0 <= r2 < 12 and 0 <= c2 < 12:
+                out[:, r2, c2] = spatial[:, r, c]
+    return out, heading
+
+
 def encode_cnn_dqn(env):
     """Spatial state encoding. MUST match the flat encode_dqn bit layout.
 
@@ -86,6 +151,55 @@ def encode_cnn_dqn(env):
     return spatial, heading
 
 
+# Encoder variant registry (Stage 3 deeparcade R-01). Each entry names
+# the encoder function, the spatial channel count it produces, and its
+# layout string. CNNConfig.encoder selects an entry; CNNDQN builds its
+# first convolution from the entry's channel count, and checkpoints
+# record the variant so a loader can never pair weights with the wrong
+# encoder. "base" is the DA8 encoder, unchanged.
+CNN_ENCODER_VARIANTS = {
+    "base": {
+        "input_channels": 3,
+        "encode": encode_cnn_dqn,
+        "layout": CNN_ENCODER_LAYOUT,
+    },
+    "tail": {
+        "input_channels": 4,
+        "encode": encode_cnn_dqn_tail,
+        "layout": CNN_ENCODER_LAYOUT + ", tail-position 12x12",
+    },
+    "age": {
+        "input_channels": 5,
+        "encode": encode_cnn_dqn_age,
+        "layout": CNN_ENCODER_LAYOUT
+        + ", tail-position 12x12, normalized time-to-vacate 12x12",
+    },
+    "crop": {
+        "input_channels": 3,
+        "encode": encode_cnn_dqn_crop,
+        "layout": "head, body, food 12x12 translated so the head sits "
+        "at (6, 6), cells outside the board dropped",
+    },
+}
+
+
+def cnn_encoder_for(variant):
+    """Encoder function and channel count for a registry variant.
+
+    Raises CNNCheckpointError on an unknown variant name, so a bad
+    config fails with the same checkpoint-family error as a bad
+    checkpoint document.
+    """
+    try:
+        entry = CNN_ENCODER_VARIANTS[variant]
+    except KeyError:
+        raise CNNCheckpointError(
+            f"unknown CNN encoder variant {variant!r}; expected one of "
+            f"{sorted(CNN_ENCODER_VARIANTS)}"
+        ) from None
+    return entry["encode"], entry["input_channels"]
+
+
 @dataclass(frozen=True)
 class CNNConfig:
     """One CNN architecture candidate.
@@ -97,6 +211,10 @@ class CNNConfig:
         pool_size) before the head; flattening without pooling is not
         used here because it would grow the head past the MLP size.
     hidden: width of the fully connected head after pooling.
+    encoder: key into CNN_ENCODER_VARIANTS selecting the spatial
+        encoding ("base", "tail", "age", "crop"); it sets the input
+        channel count of the first convolution and is recorded in
+        checkpoints, so weights can never load under another encoder.
     """
 
     channels: tuple = (16, 32)
@@ -104,6 +222,7 @@ class CNNConfig:
     residual: bool = False
     pool_size: int = 2
     hidden: int = 64
+    encoder: str = "base"
 
     def __post_init__(self):
         channels = tuple(int(c) for c in self.channels)
@@ -115,6 +234,11 @@ class CNNConfig:
             raise ValueError(f"pool_size must be in 1..12, got {self.pool_size!r}")
         if self.hidden <= 0:
             raise ValueError(f"hidden must be positive, got {self.hidden!r}")
+        if self.encoder not in CNN_ENCODER_VARIANTS:
+            raise ValueError(
+                f"encoder must be one of {sorted(CNN_ENCODER_VARIANTS)}, "
+                f"got {self.encoder!r}"
+            )
         object.__setattr__(self, "channels", channels)
 
     def to_dict(self):
@@ -133,6 +257,7 @@ class CNNConfig:
                 residual=d.get("residual", False),
                 pool_size=d.get("pool_size", 2),
                 hidden=d.get("hidden", 64),
+                encoder=d.get("encoder", "base"),
             )
         except (KeyError, TypeError, ValueError) as e:
             raise CNNCheckpointError(f"invalid CNN config: {e}") from e
@@ -151,7 +276,7 @@ class CNNDQN(nn.Module):
         self.config = config if config is not None else CNNConfig()
         cfg = self.config
         pad = cfg.kernel // 2
-        in_ch = 3
+        _, in_ch = cnn_encoder_for(cfg.encoder)
         self.convs = nn.ModuleList()
         for out_ch in cfg.channels:
             self.convs.append(nn.Conv2d(in_ch, out_ch, cfg.kernel, padding=pad))
@@ -185,8 +310,10 @@ class CNNDQN(nn.Module):
         return sum(p.numel() for p in self.parameters())
 
     def describe(self):
+        _, in_ch = cnn_encoder_for(self.config.encoder)
         return {
-            "input_channels": 3,
+            "encoder": self.config.encoder,
+            "input_channels": in_ch,
             "board": BOARD,
             "channels": list(self.config.channels),
             "kernel": self.config.kernel,
@@ -278,12 +405,37 @@ def validate_cnn_checkpoint_document(doc):
             f"checkpoint encoder {encoder!r} does not match the declared "
             f"encoder {CNN_ENCODER_NAME} revision {CNN_ENCODER_REVISION}"
         )
+    # "variant" names the registry encoder the weights were trained
+    # under. Documents written before variants existed carry no key
+    # and are the base encoder; anything else must name a registry
+    # entry and agree with the recorded config, so weights can never
+    # load under the wrong input channels.
+    variant = encoder.get("variant", "base")
+    if variant not in CNN_ENCODER_VARIANTS:
+        raise CNNCheckpointError(
+            f"checkpoint encoder variant {variant!r} is unknown; "
+            f"expected one of {sorted(CNN_ENCODER_VARIANTS)}"
+        )
+    if "input_channels" in encoder and encoder["input_channels"] != \
+            CNN_ENCODER_VARIANTS[variant]["input_channels"]:
+        raise CNNCheckpointError(
+            f"checkpoint encoder input_channels "
+            f"{encoder['input_channels']!r} != "
+            f"{CNN_ENCODER_VARIANTS[variant]['input_channels']} for "
+            f"variant {variant!r}"
+        )
     if doc.get("float_regime") != CNN_WEIGHT_FLOAT_REGIME:
         raise CNNCheckpointError(
             f"checkpoint float_regime {doc.get('float_regime')!r} != "
             f"declared {CNN_WEIGHT_FLOAT_REGIME!r}"
         )
     config = CNNConfig.from_dict(doc.get("config"))
+    if config.encoder != variant:
+        raise CNNCheckpointError(
+            f"checkpoint config encoder {config.encoder!r} != recorded "
+            f"encoder variant {variant!r}; refusing to load weights "
+            "under the wrong encoder"
+        )
     expected = CNNDQN(config)
     expected_keys = [name for name, _ in expected.named_parameters()] \
         + [name for name, _ in expected.named_buffers()]
@@ -332,8 +484,10 @@ def validate_cnn_checkpoint_document(doc):
         "encoder": {
             "name": CNN_ENCODER_NAME,
             "revision": CNN_ENCODER_REVISION,
-            "input_channels": 3,
-            "layout": CNN_ENCODER_LAYOUT,
+            "variant": variant,
+            "input_channels":
+                CNN_ENCODER_VARIANTS[variant]["input_channels"],
+            "layout": CNN_ENCODER_VARIANTS[variant]["layout"],
         },
         "config": config,
     }
@@ -355,7 +509,10 @@ def export_cnn_weights(net, config=None, training_args=None,
         "float_regime": CNN_WEIGHT_FLOAT_REGIME,
         "parity_float_regime": CNN_PARITY_FLOAT_REGIME,
         "encoder": {"name": CNN_ENCODER_NAME, "revision": CNN_ENCODER_REVISION,
-                    "input_channels": 3, "layout": CNN_ENCODER_LAYOUT},
+                    "variant": cfg.encoder,
+                    "input_channels":
+                        CNN_ENCODER_VARIANTS[cfg.encoder]["input_channels"],
+                    "layout": CNN_ENCODER_VARIANTS[cfg.encoder]["layout"]},
         "config": cfg.to_dict(),
         "layers": layers,
         "weights_sha256": cnn_weights_sha256(layers),
@@ -454,14 +611,16 @@ def cnn_logits_numpy(doc, spatial, heading):
     """
     info = validate_cnn_checkpoint_document(doc)
     config = info["config"]
+    in_ch = CNN_ENCODER_VARIANTS[config.encoder]["input_channels"]
     sd = {}
     for layer in doc["layers"]:
         sd[layer["name"]] = np.asarray(layer["values"], dtype=np.float64)
     x = np.asarray(spatial, dtype=np.float32).astype(np.float64)
     h = np.asarray(heading, dtype=np.float32).astype(np.float64)
-    if x.ndim != 4 or x.shape[1:] != (3, BOARD, BOARD):
+    if x.ndim != 4 or x.shape[1:] != (in_ch, BOARD, BOARD):
         raise CNNCheckpointError(
-            f"spatial must have shape (n, 3, 12, 12), got {x.shape}"
+            f"spatial must have shape (n, {in_ch}, 12, 12) for encoder "
+            f"{config.encoder!r}, got {x.shape}"
         )
     if h.ndim != 2 or h.shape[1] != 4 or h.shape[0] != x.shape[0]:
         raise CNNCheckpointError(

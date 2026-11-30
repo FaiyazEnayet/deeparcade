@@ -1,0 +1,22 @@
+{
+  "steps": 300000,
+  "episodes": 8604,
+  "seed": 8,
+  "seconds": 495.958,
+  "final_mean100": 2.89,
+  "encoder": "crop",
+  "config": {
+    "channels": [
+      16,
+      32
+    ],
+    "kernel": 3,
+    "residual": false,
+    "pool_size": 2,
+    "hidden": 64,
+    "encoder": "crop"
+  },
+  "params": 13795,
+  "decisions_per_second": 604.9,
+  "hardware": "cpu"
+}

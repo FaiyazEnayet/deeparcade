@@ -1,0 +1,22 @@
+{
+  "steps": 300000,
+  "episodes": 5550,
+  "seed": 7,
+  "seconds": 495.351,
+  "final_mean100": 8.97,
+  "encoder": "tail",
+  "config": {
+    "channels": [
+      16,
+      32
+    ],
+    "kernel": 3,
+    "residual": false,
+    "pool_size": 2,
+    "hidden": 64,
+    "encoder": "tail"
+  },
+  "params": 13939,
+  "decisions_per_second": 605.6,
+  "hardware": "cpu"
+}

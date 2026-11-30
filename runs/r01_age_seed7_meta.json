@@ -1,0 +1,22 @@
+{
+  "steps": 300000,
+  "episodes": 5864,
+  "seed": 7,
+  "seconds": 486.092,
+  "final_mean100": 8.25,
+  "encoder": "age",
+  "config": {
+    "channels": [
+      16,
+      32
+    ],
+    "kernel": 3,
+    "residual": false,
+    "pool_size": 2,
+    "hidden": 64,
+    "encoder": "age"
+  },
+  "params": 14083,
+  "decisions_per_second": 617.2,
+  "hardware": "cpu"
+}
