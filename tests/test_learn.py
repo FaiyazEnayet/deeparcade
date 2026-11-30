@@ -81,6 +81,18 @@ def test_mcts_avoids_instant_death():
     assert m.act(env) != 0
 
 
+def test_mcts_search_deterministic_fixed_seed():
+    # A fixed player seed reproduces the same search exactly.
+    from collections import deque
+    env = SnakeEnv(seed=1)
+    env.body = deque([(4, 5), (4, 4), (3, 4)])
+    env.heading = 0  # up
+    env.food = (2, 4)  # directly ahead
+    a1 = MCTSPlayer(simulations=50, seed=7).act(env)
+    a2 = MCTSPlayer(simulations=50, seed=7).act(env)
+    assert a1 == a2 == 0
+
+
 def test_tiny_training_improves_over_random():
     """Smoke: a few hundred Q-learning episodes run and Q-values move."""
     from scripts.train import train
