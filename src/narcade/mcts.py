@@ -19,16 +19,42 @@ preserved for the frozen search records. The transition function itself
 reports the win with outcome "win" (see _step_state). Second, the
 timeout is modeled from the environment step count, so the search stops
 valuing food it can no longer reach before the limit.
+
+R-07 investigated, and did not adopt, incremental body
+representation, reusable arrays, fast free-cell sampling and
+state-keyed subtree reuse. Measured latency is dominated by the
+simulation count, not by body copying on a 12x12 board, and subtree
+reuse is unsafe here: the tree is open-loop, so the same action
+history with different food draws reaches different states (a
+history-keyed cache would conflate them), and reuse across moves is
+unsafe as well because the tree's food draws come from the player's
+RNG stream while the environment's next food comes from its own
+stream, so a child subtree's root state generally does not match the
+next real state. See scripts/bench_search.py.
 """
 
 from __future__ import annotations
 
 import math
 import random
+import time
 
 from .snake import DIRS, LEFT, RIGHT, STRAIGHT
 
 ACTIONS = (STRAIGHT, LEFT, RIGHT)
+
+# Playable-game latency budget (R-07 design constraint): a decision
+# must take at most 100 ms at p95 on the 12x12 board, i.e. the search
+# sustains at least 10 decisions per second. A slower, higher-scoring
+# search is not necessarily an improvement for the playable game, so
+# a budget is judged against this limit first and its score second.
+# scripts/bench_search.py measures the 40/80/160 budgets against it.
+PLAYABLE_LATENCY_BUDGET_S = 0.10
+
+# Fixed rollout horizon for the R-07 comparison: every budget and
+# every rollout arm rolls out at most this many steps, so a budget
+# difference is a search difference, never a horizon difference.
+FIXED_ROLLOUT_STEPS = 100
 
 # No-food sentinel kept inside search after a full-board eat. The
 # engine reports food None on a win; the transition function reports
@@ -59,13 +85,29 @@ class _Node:
 
 
 class MCTSPlayer:
-    """UCT search. `simulations` = search budget per move (real search depth)."""
+    """UCT search. `simulations` = search budget per move (real search depth).
 
-    def __init__(self, simulations=300, rollout_steps=100, c=1.0, seed=None):
+    `rollout` selects the rollout policy: "greedy" (the default, the
+    long-standing rollout that moves toward the food while avoiding
+    instant death) or "random" (a uniform safe move, an alternative
+    arm for comparison). The greedy rollout is unchanged by this
+    parameter: with rollout="greedy" the search consumes the RNG
+    stream exactly as before, so a fixed seed reproduces the same
+    search exactly. `last_search_seconds` records the wall time of
+    the most recent search() call, or None before the first search.
+    """
+
+    def __init__(self, simulations=300, rollout_steps=FIXED_ROLLOUT_STEPS,
+                 c=1.0, seed=None, rollout="greedy"):
+        if rollout not in ("greedy", "random"):
+            raise ValueError(
+                f"unknown rollout {rollout!r}; expected 'greedy' or 'random'")
         self.simulations = simulations
         self.rollout_steps = rollout_steps
         self.c = c
         self.rng = random.Random(seed)
+        self.rollout = rollout
+        self.last_search_seconds = None
 
     # ---- state helpers (lightweight tuples, no env copies) ----
     @staticmethod
@@ -100,6 +142,35 @@ class MCTSPlayer:
                 best_d, best = d, (a, hh, nr, nc)
         if best is not None:
             return best
+        if safe:
+            return self.rng.choice(safe)
+        return None
+
+    def _random_rollout_action(self, body, food, heading, walls, w, h):
+        """Uniform safe move for the "random" rollout arm.
+
+        The safe-move set is the same one the greedy rollout uses (a
+        move is safe when its target cell is inside the board, not a
+        wall, and not occupied once the tail vacates, with the
+        eating-into-the-tail exception), so the two arms differ only
+        in how they choose among safe moves, never in what counts as
+        safe. Draws come from the same shared RNG stream.
+        """
+        if food is None:
+            return None
+        hr, hc = body[-1]
+        body_set = set(body)
+        safe = []
+        for a in ACTIONS:
+            hh = _rel_heading(heading, a)
+            dr, dc = DIRS[hh]
+            nr, nc = hr + dr, hc + dc
+            tail = body[0]
+            occ = body_set - {tail} if (nr, nc) != food else body_set
+            if not (0 <= nr < h and 0 <= nc < w) or (nr, nc) in occ \
+                    or (nr, nc) in walls:
+                continue
+            safe.append((a, hh, nr, nc))
         if safe:
             return self.rng.choice(safe)
         return None
@@ -175,7 +246,12 @@ class MCTSPlayer:
             return 0.0
         disc, value = disc0, 0.0
         for _ in range(self.rollout_steps):
-            mv = self._greedy_rollout_action(body, food, heading, walls, w, h)
+            if self.rollout == "random":
+                mv = self._random_rollout_action(
+                    body, food, heading, walls, w, h)
+            else:
+                mv = self._greedy_rollout_action(
+                    body, food, heading, walls, w, h)
             if mv is None:
                 break
             a, hh, nr, nc = mv
@@ -220,6 +296,7 @@ class MCTSPlayer:
         if env.done or env.food is None:
             raise RuntimeError(
                 "search() called on finished episode; call reset() first")
+        search_started = time.perf_counter()
         w, h = env.width, env.height
         root_body = tuple(env.body)
         root_food = env.food
@@ -291,6 +368,7 @@ class MCTSPlayer:
         for a, ch in root.children.items():
             if ch.visits > best_v:
                 best_v, best_a = ch.visits, a
+        self.last_search_seconds = time.perf_counter() - search_started
         return best_a
 
     def act(self, env, walls=frozenset()):

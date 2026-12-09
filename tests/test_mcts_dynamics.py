@@ -15,6 +15,7 @@ simulator reports the historical sentinel (-1, -1) with outcome
 src/narcade/mcts.py.
 """
 
+import json
 import random
 from collections import deque
 
@@ -354,3 +355,170 @@ def test_open_loop_approximation_is_marked_in_code():
 
     assert "open-loop" in mcts_mod.__doc__.lower()
     assert "open-loop" in MCTSPlayer.search.__doc__.lower()
+
+
+# ----------------------------------------------------------------
+# Stage 3 R-07: search-quality / compute frontier
+# ----------------------------------------------------------------
+
+def _stage3_deeparcade_07_state():
+    """Fixed constructed state for the R-07 determinism pins."""
+    env = SnakeEnv(seed=1)
+    env.body = deque([(4, 5), (4, 4), (3, 4)])
+    env.heading = 0
+    env.food = (2, 4)
+    return env
+
+
+def test_stage3_deeparcade_07_reference_action_is_deterministic():
+    # Two fresh players with the same fixed seed and budget choose
+    # the same action on the same state: the reference search
+    # reproduces exactly.
+    first = MCTSPlayer(simulations=50, seed=7).act(_stage3_deeparcade_07_state())
+    second = MCTSPlayer(simulations=50, seed=7).act(_stage3_deeparcade_07_state())
+    assert first == second
+    # The greedy default is pinned: straight toward the food.
+    assert first == STRAIGHT
+
+
+def test_stage3_deeparcade_07_reference_episode_score_reproduces():
+    # A full episode replays identically: same score and same
+    # survival, so the reference-versus-reference comparison is exact.
+    def run():
+        env = SnakeEnv(width=6, height=6, seed=42, max_steps=150)
+        env.reset()
+        player = MCTSPlayer(simulations=40, seed=7)
+        while not env.done:
+            env.step(player.act(env))
+        return env.score, env.steps
+
+    assert run() == run()
+
+
+def test_stage3_deeparcade_07_default_rollout_is_greedy_and_random_arm_is_valid():
+    assert MCTSPlayer().rollout == "greedy"
+    with pytest.raises(ValueError):
+        MCTSPlayer(rollout="bogus")
+    # The random rollout arm returns a legal action and is
+    # deterministic under a fixed seed.
+    env = _stage3_deeparcade_07_state()
+    first = MCTSPlayer(simulations=50, seed=7, rollout="random").act(env)
+    second = MCTSPlayer(simulations=50, seed=7, rollout="random").act(env)
+    assert first == second
+    assert first in ACTIONS
+
+
+def test_stage3_deeparcade_07_greedy_rollout_unchanged_by_rollout_parameter():
+    # The rollout parameter must not disturb the greedy path: an
+    # explicit greedy player matches the default player exactly.
+    default = MCTSPlayer(simulations=50, seed=7).act(
+        _stage3_deeparcade_07_state())
+    explicit = MCTSPlayer(simulations=50, seed=7, rollout="greedy").act(
+        _stage3_deeparcade_07_state())
+    assert default == explicit == STRAIGHT
+
+
+def test_stage3_deeparcade_07_history_keyed_reuse_is_unsafe():
+    # The same action history from the same state reaches different
+    # states when the food draw differs, so a tree keyed only by
+    # action history would conflate them. The full state (body,
+    # food, heading) is what distinguishes the successors.
+    player = MCTSPlayer(seed=0)
+    body0, food0, _, ate0, _, _ = player._step_state(
+        [(2, 1), (2, 2), (2, 3)], (2, 4), 1, frozenset(), 6, 6,
+        STRAIGHT, random.Random(0))
+    body1, food1, _, ate1, _, _ = player._step_state(
+        [(2, 1), (2, 2), (2, 3)], (2, 4), 1, frozenset(), 6, 6,
+        STRAIGHT, random.Random(1))
+    assert ate0 is True and ate1 is True
+    assert body0 == body1  # same action history, same body
+    assert food0 != food1  # ... but different successor states
+    assert (tuple(body0), food0, 1) != (tuple(body1), food1, 1)
+
+
+def test_stage3_deeparcade_07_last_search_seconds_recorded():
+    player = MCTSPlayer(simulations=10, seed=1)
+    assert player.last_search_seconds is None
+    player.act(_stage3_deeparcade_07_state())
+    assert isinstance(player.last_search_seconds, float)
+    assert player.last_search_seconds >= 0.0
+
+
+def test_stage3_deeparcade_07_latency_budget_verdict():
+    from scripts.bench_search import (
+        PLAYABLE_LATENCY_BUDGET_S,
+        budget_verdict,
+        meets_latency_budget,
+    )
+
+    assert PLAYABLE_LATENCY_BUDGET_S == 0.10
+    # 69 ms meets the 100 ms budget; 169 ms exceeds it.
+    assert meets_latency_budget(0.069) is True
+    assert meets_latency_budget(0.169) is False
+    assert budget_verdict(0.069) == "meets"
+    assert budget_verdict(0.169) == "exceeds"
+    # The boundary meets: a p95 exactly at the budget is within it.
+    assert meets_latency_budget(PLAYABLE_LATENCY_BUDGET_S) is True
+
+
+def test_stage3_deeparcade_07_percentile_helper():
+    from scripts.bench_search import percentile
+
+    values = [float(i) for i in range(1, 21)]  # 1..20
+    assert percentile(values, 0.5) == 11.0
+    assert percentile(values, 0.95) == 20.0
+    assert percentile(values, 0.0) == 1.0
+    with pytest.raises(ValueError):
+        percentile([], 0.5)
+
+
+def test_stage3_deeparcade_07_fixed_rollout_horizon_shared_across_budgets():
+    from scripts.bench_search import (
+        FIXED_ROLLOUT_STEPS,
+        build_document,
+        run_episodes_for_budget,
+        run_latency_probe,
+        validate_document,
+    )
+    from narcade.experiment_seeds import episode_keys
+
+    assert FIXED_ROLLOUT_STEPS == 100
+    keys = episode_keys("validation", 300, 2)
+    budgets = [40, 80]
+    probe = run_latency_probe(budgets=budgets)
+    rows = {b: run_episodes_for_budget(
+        b, keys, board=6, max_steps=60) for b in budgets}
+    doc = build_document(probe, rows, "greedy", FIXED_ROLLOUT_STEPS,
+                         budgets, 2)
+    assert doc["rollout_steps"] == FIXED_ROLLOUT_STEPS
+    assert doc["budgets"] == budgets
+    assert [c["simulations"] for c in doc["curve"]] == budgets
+    assert validate_document(doc) is doc
+
+
+def test_stage3_deeparcade_07_bench_document_rejects_tampering():
+    from scripts.bench_search import (
+        FIXED_ROLLOUT_STEPS,
+        build_document,
+        run_episodes_for_budget,
+        run_latency_probe,
+        validate_document,
+    )
+    from narcade.experiment_seeds import episode_keys
+
+    keys = episode_keys("validation", 300, 2)
+    budgets = [40, 80]
+    probe = run_latency_probe(budgets=budgets)
+    rows = {b: run_episodes_for_budget(
+        b, keys, board=6, max_steps=60) for b in budgets}
+    doc = build_document(probe, rows, "greedy", FIXED_ROLLOUT_STEPS,
+                         budgets, 2)
+    validate_document(doc)
+    tampered = json.loads(json.dumps(doc))
+    tampered["episodes"]["per_budget"]["40"]["summary"]["mean_score"] += 5.0
+    with pytest.raises(ValueError):
+        validate_document(tampered)
+    tampered = json.loads(json.dumps(doc))
+    tampered["latency_budget"]["seconds"] = 0.5
+    with pytest.raises(ValueError):
+        validate_document(tampered)
