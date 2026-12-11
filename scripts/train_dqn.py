@@ -4,6 +4,12 @@ Real DQN: experience replay, target network, epsilon decay. Trains on the
 full 12x12 grid as 3 binary channels (head, body, food) + heading one-hot.
 Weights are exported to JSON so the exact trained network runs in the browser.
 
+Replay options (R-04): --replay prioritized switches the buffer to
+proportional prioritized replay with importance-weight correction
+(src/narcade/replay.py); --n-step 3 or 5 switches the target to n-step
+returns with terminal truncation. The defaults keep the original
+uniform 1-step training.
+
 Checkpoint schema (Stage 3 P0-03):
   export_weights writes a versioned checkpoint document (schema_version 1)
   carrying the encoder name and revision, the float regimes, a SHA-256
@@ -36,6 +42,7 @@ import torch.nn as nn
 import numpy as np
 
 from narcade.experiment_seeds import training_env_key
+from narcade.replay import NStepAccumulator, PrioritizedReplayBuffer
 from narcade.snake import SnakeEnv
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -105,11 +112,41 @@ class DQN(nn.Module):
         return self.net(x)
 
 
+def _store_transition(buffer, transition, replay_kind, replay_max):
+    """Store one (possibly n-step) transition in the replay buffer.
+
+    The prioritized buffer evicts its oldest transition itself when
+    full; the plain list drops its oldest tenth, as before."""
+    if replay_kind == "prioritized":
+        buffer.add(transition)
+    else:
+        buffer.append(transition)
+        if len(buffer) > replay_max:
+            del buffer[:replay_max // 10]
+
+
 def train_dqn(steps=200000, seed=7, verbose=True, shaping="dense",
-              shaping_gamma=0.95, shaping_scale=1.0):
+              shaping_gamma=0.95, shaping_scale=1.0,
+              replay="uniform", n_step=1, per_alpha=0.6, per_beta=0.4,
+              per_epsilon=1e-6):
+    """Train the DQN.
+
+    replay selects the replay rule: "uniform" is the original uniform
+    1-step replay, "prioritized" is proportional prioritized replay
+    with importance-weight correction (Schaul et al. 2016). n_step
+    selects the return horizon: 1 is the original 1-step target, 3
+    and 5 are the R-04 hypotheses. Defaults reproduce the original
+    training exactly: uniform replay with 1-step targets.
+    """
+    if replay not in ("uniform", "prioritized"):
+        raise ValueError(
+            f"replay must be 'uniform' or 'prioritized', got {replay!r}")
+    if n_step not in (1, 3, 5):
+        raise ValueError(f"n_step must be 1, 3 or 5, got {n_step!r}")
     t0 = time.time()
     torch.manual_seed(seed)
     rng = random.Random(seed)
+    np_rng = np.random.default_rng(seed)
     device = torch.device("cpu")
 
     policy_net = DQN().to(device)
@@ -117,10 +154,16 @@ def train_dqn(steps=200000, seed=7, verbose=True, shaping="dense",
     target_net.load_state_dict(policy_net.state_dict())
     opt = torch.optim.Adam(policy_net.parameters(), lr=1e-3)
     loss_fn = nn.SmoothL1Loss()
+    loss_fn_none = nn.SmoothL1Loss(reduction="none")
 
-    replay = []  # plain list: random.sample on a deque is O(n) per draw
-    replay_max = 50000
     gamma, batch = 0.95, 64
+    if replay == "prioritized":
+        buffer = PrioritizedReplayBuffer(
+            capacity=50000, alpha=per_alpha, epsilon=per_epsilon)
+    else:
+        buffer = []
+    replay_max = 50000
+    nstep = NStepAccumulator(n_step, gamma=gamma)
     eps, eps_end = 1.0, 0.05
     eps_decay_steps = 120000
     target_sync = 2000
@@ -147,9 +190,9 @@ def train_dqn(steps=200000, seed=7, verbose=True, shaping="dense",
             with torch.no_grad():
                 a = int(policy_net(torch.from_numpy(s).unsqueeze(0)).argmax(1).item())
         s2_list, r, done, info = env_step(env, a)
-        replay.append((s, a, r, s2_list, done))
-        if len(replay) > replay_max:
-            del replay[:replay_max // 10]
+        completed = nstep.push((s, a, r, s2_list, done))
+        if completed is not None:
+            _store_transition(buffer, completed, replay, replay_max)
         s = s2_list
         ep_reward += r
         ep_base += info["base_reward"]
@@ -179,21 +222,45 @@ def train_dqn(steps=200000, seed=7, verbose=True, shaping="dense",
             ep_reward, ep_score = 0.0, 0
             ep_base, ep_shaping = 0.0, 0.0
 
-        if len(replay) >= 2000 and step % update_every == 0:
-            idx = rng.sample(range(len(replay)), batch)
-            bs = torch.from_numpy(np.stack([replay[i][0] for i in idx]))
-            ba = torch.tensor([replay[i][1] for i in idx]).unsqueeze(1)
-            br = torch.tensor([replay[i][2] for i in idx])
-            bs2 = torch.from_numpy(np.stack([replay[i][3] for i in idx]))
-            bd = torch.tensor([replay[i][4] for i in idx])
+        if len(buffer) >= 2000 and step % update_every == 0:
+            if replay == "prioritized":
+                # Beta anneals from per_beta toward 1 over the run, so
+                # the importance-weight correction grows to full
+                # strength as training proceeds.
+                beta = min(1.0, per_beta + (1.0 - per_beta) * step / steps)
+                idx, sampled, is_weights = buffer.sample(
+                    batch, beta=beta, rng=np_rng)
+                idx = list(idx)
+            else:
+                idx = rng.sample(range(len(buffer)), batch)
+                sampled = [buffer[i] for i in idx]
+                is_weights = None
+            bs = torch.from_numpy(np.stack([t[0] for t in sampled]))
+            ba = torch.tensor([t[1] for t in sampled]).unsqueeze(1)
+            br = torch.tensor([t[2] for t in sampled])
+            bs2 = torch.from_numpy(np.stack([t[3] for t in sampled]))
+            bd = torch.tensor([t[4] for t in sampled])
+            horizon = torch.tensor([t[5] for t in sampled],
+                                   dtype=torch.float32)
             q = policy_net(bs).gather(1, ba).squeeze(1)
             with torch.no_grad():
                 q_next = target_net(bs2).max(1)[0]
-                target = br + gamma * q_next * (~bd)
-            loss = loss_fn(q, target)
+                # n-step target: the stored reward already sums the
+                # window, so the bootstrap is discounted by the full
+                # horizon and skipped past a terminal transition.
+                target = br + (gamma ** horizon) * q_next * (~bd)
+            if is_weights is None:
+                loss = loss_fn(q, target)
+            else:
+                weights = torch.from_numpy(
+                    np.asarray(is_weights, dtype=np.float32))
+                loss = (weights * loss_fn_none(q, target)).mean()
             opt.zero_grad()
             loss.backward()
             opt.step()
+            if replay == "prioritized":
+                td_errors = (q - target).detach().abs().numpy()
+                buffer.update_priorities(idx, td_errors)
 
         if step % target_sync == 0:
             target_net.load_state_dict(policy_net.state_dict())
@@ -209,7 +276,9 @@ def train_dqn(steps=200000, seed=7, verbose=True, shaping="dense",
                 round(total_steps / n_ep, 2) if n_ep else 0.0,
             "outcomes": outcomes,
             "shaping": shaping, "shaping_gamma": shaping_gamma,
-            "shaping_scale": shaping_scale}
+            "shaping_scale": shaping_scale,
+            "replay": replay, "n_step": n_step,
+            "per_alpha": per_alpha, "per_beta": per_beta}
     return policy_net, scores100, rewards100, meta
 
 
@@ -498,12 +567,21 @@ def main():
                     help="reward shaping: dense (default), potential, none")
     ap.add_argument("--shaping-gamma", type=float, default=0.95)
     ap.add_argument("--shaping-scale", type=float, default=1.0)
+    ap.add_argument("--replay", choices=["uniform", "prioritized"],
+                    default="uniform",
+                    help="replay rule: uniform (default) or prioritized")
+    ap.add_argument("--n-step", type=int, choices=[1, 3, 5], default=1,
+                    help="return horizon: 1 (default), 3 or 5")
+    ap.add_argument("--per-alpha", type=float, default=0.6)
+    ap.add_argument("--per-beta", type=float, default=0.4)
     ap.add_argument("--out", default=RUNS)
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     net, scores, rewards, meta = train_dqn(
         steps=args.steps, seed=args.seed, shaping=args.shaping,
-        shaping_gamma=args.shaping_gamma, shaping_scale=args.shaping_scale)
+        shaping_gamma=args.shaping_gamma, shaping_scale=args.shaping_scale,
+        replay=args.replay, n_step=args.n_step,
+        per_alpha=args.per_alpha, per_beta=args.per_beta)
     torch.save(net.state_dict(), os.path.join(args.out, "dqn.pt"))
     commit = _git_commit()
     doc = export_weights(
@@ -511,7 +589,10 @@ def main():
         training_args={"steps": args.steps, "seed": args.seed,
                        "shaping": args.shaping,
                        "shaping_gamma": args.shaping_gamma,
-                       "shaping_scale": args.shaping_scale},
+                       "shaping_scale": args.shaping_scale,
+                       "replay": args.replay, "n_step": args.n_step,
+                       "per_alpha": args.per_alpha,
+                       "per_beta": args.per_beta},
         data_key_range={"episode_seeds": [args.seed,
                                           args.seed + meta["episodes"] - 1]},
         code_commit=commit,
