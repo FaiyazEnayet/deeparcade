@@ -10,6 +10,21 @@ proportional prioritized replay with importance-weight correction
 returns with terminal truncation. The defaults keep the original
 uniform 1-step training.
 
+Exploration and curriculum options (R-05): --epsilon-schedule selects
+the exploration decay (linear is the original schedule; exponential,
+cosine and constant are the tested alternatives, src/narcade/
+curriculum.py), and --curriculum selects a stage-specific training
+curriculum over snake length, random-start board states and obstacle
+density. These are training interventions only: every curriculum ends
+on the canonical opening, and evaluation stays on the canonical 12x12
+board with the same test keys for every arm. The DQN encoding carries
+no obstacle channel, so obstacle stages train under partially
+observed walls; the curriculum study states that plainly rather than
+claiming a maze mode the tier cannot see. --training-namespace train
+draws episode environment keys from the split registry's training
+namespace instead of the legacy seed-plus-episode convention, and
+--trace-curriculum records one trace row per training episode.
+
 Checkpoint schema (Stage 3 P0-03):
   export_weights writes a versioned checkpoint document (schema_version 1)
   carrying the encoder name and revision, the float regimes, a SHA-256
@@ -41,7 +56,8 @@ import torch
 import torch.nn as nn
 import numpy as np
 
-from narcade.experiment_seeds import training_env_key
+from narcade.curriculum import curriculum_stages, epsilon_at, stage_at
+from narcade.experiment_seeds import derive_key, training_env_key
 from narcade.replay import NStepAccumulator, PrioritizedReplayBuffer
 from narcade.snake import SnakeEnv
 
@@ -125,24 +141,61 @@ def _store_transition(buffer, transition, replay_kind, replay_max):
             del buffer[:replay_max // 10]
 
 
+def _training_episode_key(seed, episode_index, training_namespace):
+    """(namespace label, environment key) for one training episode.
+
+    "legacy" is the original convention (seed + episode index, first
+    episode seeded by the bare seed). "train" draws from the split
+    registry's training namespace, indexed by seed and episode so two
+    arms at the same seed play the same training openings while
+    different seeds stay disjoint. Training keys never come from the
+    validation or test namespaces."""
+    if training_namespace == "legacy":
+        if episode_index == 0:
+            return "legacy", seed
+        return "legacy", training_env_key(seed, episode_index)
+    if training_namespace == "train":
+        return "train", derive_key(
+            "train", seed * 1000000 + episode_index, "env")
+    raise ValueError(
+        f"training_namespace must be 'legacy' or 'train', got "
+        f"{training_namespace!r}; training episodes never draw from "
+        f"the validation or test splits")
+
+
 def train_dqn(steps=200000, seed=7, verbose=True, shaping="dense",
               shaping_gamma=0.95, shaping_scale=1.0,
               replay="uniform", n_step=1, per_alpha=0.6, per_beta=0.4,
-              per_epsilon=1e-6):
+              per_epsilon=1e-6, epsilon_schedule="linear", eps_start=1.0,
+              eps_end=0.05, eps_decay_steps=120000, curriculum="none",
+              training_namespace="legacy", trace_curriculum=False):
     """Train the DQN.
 
     replay selects the replay rule: "uniform" is the original uniform
     1-step replay, "prioritized" is proportional prioritized replay
     with importance-weight correction (Schaul et al. 2016). n_step
     selects the return horizon: 1 is the original 1-step target, 3
-    and 5 are the R-04 hypotheses. Defaults reproduce the original
-    training exactly: uniform replay with 1-step targets.
+    and 5 are the R-04 hypotheses. epsilon_schedule and curriculum
+    are the R-05 exploration and curriculum interventions (see
+    src/narcade/curriculum.py); training_namespace selects legacy or
+    split-registry training episode keys, and trace_curriculum
+    records one trace row per training episode in the metadata.
+    Defaults reproduce the original training exactly: uniform replay,
+    1-step targets, linear epsilon decay from the canonical opening
+    on legacy episode seeds.
     """
     if replay not in ("uniform", "prioritized"):
         raise ValueError(
             f"replay must be 'uniform' or 'prioritized', got {replay!r}")
     if n_step not in (1, 3, 5):
         raise ValueError(f"n_step must be 1, 3 or 5, got {n_step!r}")
+    # Validate the R-05 configuration before any training runs.
+    epsilon_at(0, schedule=epsilon_schedule, start=eps_start,
+               end=eps_end, decay_steps=eps_decay_steps)
+    curriculum_stages(curriculum)
+    _training_episode_key(seed, 0, training_namespace)
+    if seed < 0:
+        raise ValueError(f"seed must be non-negative, got {seed!r}")
     t0 = time.time()
     torch.manual_seed(seed)
     rng = random.Random(seed)
@@ -164,14 +217,41 @@ def train_dqn(steps=200000, seed=7, verbose=True, shaping="dense",
         buffer = []
     replay_max = 50000
     nstep = NStepAccumulator(n_step, gamma=gamma)
-    eps, eps_end = 1.0, 0.05
-    eps_decay_steps = 120000
+    eps = eps_start
     target_sync = 2000
     update_every = 8
 
-    env = SnakeEnv(seed=seed, shaping=shaping,
-                   shaping_gamma=shaping_gamma, shaping_scale=shaping_scale)
+    def make_episode_env(episode_index, start_step):
+        """One training episode: stage chosen at the episode start,
+        environment key from the configured training namespace."""
+        stage_index, stage = stage_at(curriculum, start_step, steps)
+        namespace, env_key = _training_episode_key(
+            seed, episode_index, training_namespace)
+        episode_env = SnakeEnv(
+            seed=env_key, shaping=shaping,
+            shaping_gamma=shaping_gamma, shaping_scale=shaping_scale,
+            initial_length=stage.initial_length,
+            random_start=stage.random_start,
+            obstacle_density=stage.obstacle_density)
+        return episode_env, {
+            "episode": episode_index,
+            "namespace": namespace,
+            "env_key": env_key,
+            "stage_index": stage_index,
+            "stage": stage.name,
+            "initial_length": stage.initial_length,
+            "random_start": stage.random_start,
+            "obstacle_density": stage.obstacle_density,
+            "start_step": start_step,
+            "epsilon": round(epsilon_at(
+                start_step, schedule=epsilon_schedule, start=eps_start,
+                end=eps_end, decay_steps=eps_decay_steps), 6),
+        }
+
+    env, episode_opening = make_episode_env(0, 0)
     s = encode_dqn(env)
+    curriculum_trace = []
+    stage_episodes = {}
     ep_reward, ep_score = 0.0, 0
     ep_base, ep_shaping = 0.0, 0.0
     scores100, rewards100 = [], []
@@ -183,7 +263,9 @@ def train_dqn(steps=200000, seed=7, verbose=True, shaping="dense",
     n_ep = 0
 
     for step in range(1, steps + 1):
-        eps = max(eps_end, 1.0 - (1.0 - eps_end) * step / eps_decay_steps)
+        eps = epsilon_at(step, schedule=epsilon_schedule,
+                         start=eps_start, end=eps_end,
+                         decay_steps=eps_decay_steps)
         if rng.random() < eps:
             a = rng.choice([0, 1, 2])
         else:
@@ -215,9 +297,17 @@ def train_dqn(steps=200000, seed=7, verbose=True, shaping="dense",
                     print(f"ep {n_ep:6d} step {step:7d} mean100={scores100[-1]:5.2f} "
                           f"eps={eps:.3f} base100={base100[-1]:7.2f} "
                           f"shaping100={shaping100[-1]:7.2f}", flush=True)
-            env = SnakeEnv(seed=training_env_key(seed, n_ep), shaping=shaping,
-                           shaping_gamma=shaping_gamma,
-                           shaping_scale=shaping_scale)
+            stage_episodes[episode_opening["stage"]] = \
+                stage_episodes.get(episode_opening["stage"], 0) + 1
+            if trace_curriculum:
+                curriculum_trace.append({
+                    **episode_opening,
+                    "score": env.score,
+                    "steps": env.steps,
+                    "outcome": info.get("reason", "death"),
+                    "reward": round(ep_reward, 4),
+                })
+            env, episode_opening = make_episode_env(n_ep, step)
             s = encode_dqn(env)
             ep_reward, ep_score = 0.0, 0
             ep_base, ep_shaping = 0.0, 0.0
@@ -278,7 +368,17 @@ def train_dqn(steps=200000, seed=7, verbose=True, shaping="dense",
             "shaping": shaping, "shaping_gamma": shaping_gamma,
             "shaping_scale": shaping_scale,
             "replay": replay, "n_step": n_step,
-            "per_alpha": per_alpha, "per_beta": per_beta}
+            "per_alpha": per_alpha, "per_beta": per_beta,
+            "epsilon_schedule": epsilon_schedule,
+            "eps_start": eps_start, "eps_end": eps_end,
+            "eps_decay_steps": eps_decay_steps,
+            "curriculum": curriculum,
+            "curriculum_stages": [stage.to_dict() for stage in
+                                  curriculum_stages(curriculum)],
+            "training_namespace": training_namespace,
+            "curriculum_stage_episodes": stage_episodes}
+    if trace_curriculum:
+        meta["curriculum_trace"] = curriculum_trace
     return policy_net, scores100, rewards100, meta
 
 
@@ -574,6 +674,29 @@ def main():
                     help="return horizon: 1 (default), 3 or 5")
     ap.add_argument("--per-alpha", type=float, default=0.6)
     ap.add_argument("--per-beta", type=float, default=0.4)
+    ap.add_argument("--epsilon-schedule",
+                    choices=["linear", "exponential", "cosine",
+                             "constant"],
+                    default="linear",
+                    help="exploration decay: linear (default), "
+                         "exponential, cosine or constant")
+    ap.add_argument("--eps-start", type=float, default=1.0)
+    ap.add_argument("--eps-end", type=float, default=0.05)
+    ap.add_argument("--eps-decay-steps", type=int, default=120000)
+    ap.add_argument("--curriculum",
+                    choices=["none", "random_start", "length",
+                             "length_obstacles"],
+                    default="none",
+                    help="training curriculum (default none: the "
+                         "canonical opening throughout)")
+    ap.add_argument("--training-namespace",
+                    choices=["legacy", "train"], default="legacy",
+                    help="training episode keys: legacy seeds "
+                         "(default) or the split registry train "
+                         "namespace")
+    ap.add_argument("--trace-curriculum", action="store_true",
+                    help="record one curriculum trace row per "
+                         "training episode in the metadata")
     ap.add_argument("--out", default=RUNS)
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -581,7 +704,13 @@ def main():
         steps=args.steps, seed=args.seed, shaping=args.shaping,
         shaping_gamma=args.shaping_gamma, shaping_scale=args.shaping_scale,
         replay=args.replay, n_step=args.n_step,
-        per_alpha=args.per_alpha, per_beta=args.per_beta)
+        per_alpha=args.per_alpha, per_beta=args.per_beta,
+        epsilon_schedule=args.epsilon_schedule,
+        eps_start=args.eps_start, eps_end=args.eps_end,
+        eps_decay_steps=args.eps_decay_steps,
+        curriculum=args.curriculum,
+        training_namespace=args.training_namespace,
+        trace_curriculum=args.trace_curriculum)
     torch.save(net.state_dict(), os.path.join(args.out, "dqn.pt"))
     commit = _git_commit()
     doc = export_weights(
@@ -592,9 +721,21 @@ def main():
                        "shaping_scale": args.shaping_scale,
                        "replay": args.replay, "n_step": args.n_step,
                        "per_alpha": args.per_alpha,
-                       "per_beta": args.per_beta},
-        data_key_range={"episode_seeds": [args.seed,
-                                          args.seed + meta["episodes"] - 1]},
+                       "per_beta": args.per_beta,
+                       "epsilon_schedule": args.epsilon_schedule,
+                       "eps_start": args.eps_start,
+                       "eps_end": args.eps_end,
+                       "eps_decay_steps": args.eps_decay_steps,
+                       "curriculum": args.curriculum,
+                       "training_namespace": args.training_namespace},
+        data_key_range=(
+            {"namespace": "train",
+             "episode_index_range": [
+                 args.seed * 1000000,
+                 args.seed * 1000000 + meta["episodes"] - 1]}
+            if args.training_namespace == "train" else
+            {"episode_seeds": [args.seed,
+                               args.seed + meta["episodes"] - 1]}),
         code_commit=commit,
     )
     weights_path = os.path.join(args.out, "dqn_weights.json")

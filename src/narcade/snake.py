@@ -37,7 +37,9 @@ class SnakeEnv:
     SHAPING_MODES = ("dense", "potential", "none")
 
     def __init__(self, width=12, height=12, seed=None, max_steps=None,
-                 shaping="dense", shaping_gamma=0.95, shaping_scale=1.0):
+                 shaping="dense", shaping_gamma=0.95, shaping_scale=1.0,
+                 initial_length=3, random_start=False,
+                 obstacle_density=0.0):
         self.width = width
         self.height = height
         self.rng = random.Random(seed)
@@ -50,6 +52,17 @@ class SnakeEnv:
         self.shaping = shaping
         self.shaping_gamma = float(shaping_gamma)
         self.shaping_scale = float(shaping_scale)
+        # Configurable opening (Stage 3 R-05), training interventions
+        # only: the defaults reproduce the canonical opening exactly,
+        # including the RNG stream. Non-default openings (longer
+        # snake, random board state, obstacle cells) exist so a
+        # curriculum can vary the training distribution; evaluation
+        # on the canonical board never sets them.
+        self._validate_opening(initial_length, obstacle_density)
+        self.initial_length = initial_length
+        self.random_start = bool(random_start)
+        self.obstacle_density = float(obstacle_density)
+        self.obstacles = frozenset()
         # The constructor performs exactly one opening reset: the first
         # food placement consumes the first draw of the seeded stream.
         # That opening is the episode opening for keyed episodes (see
@@ -58,7 +71,20 @@ class SnakeEnv:
         # second draw, not the constructor opening.
         self.reset()
 
-    def reset(self, seed=None):
+    def _validate_opening(self, initial_length, obstacle_density):
+        if not isinstance(initial_length, int) \
+                or isinstance(initial_length, bool) \
+                or not (3 <= initial_length < self.width * self.height):
+            raise ValueError(
+                f"initial_length must be an int in "
+                f"[3, {self.width * self.height}), got {initial_length!r}")
+        if not (0.0 <= obstacle_density <= 0.25):
+            raise ValueError(
+                f"obstacle_density must be in [0, 0.25], "
+                f"got {obstacle_density!r}")
+
+    def reset(self, seed=None, *, initial_length=None, random_start=None,
+              obstacle_density=None):
         """Start a new episode on this environment.
 
         With no seed, the episode continues the current RNG stream: the
@@ -69,27 +95,159 @@ class SnakeEnv:
         of SnakeEnv(seed=X) exactly. Keyed episodes pass the episode's
         environment key here (or, equivalently, construct a fresh env
         with it) so every episode opening is counted and reproducible.
+
+        The opening options (Stage 3 R-05) default to the constructor
+        configuration, which defaults to the canonical opening: length
+        3 on the center row, heading right, no obstacles, food uniform
+        on the free cells, with the same RNG draws as before. A longer
+        initial_length, random_start, or a positive obstacle_density
+        is a training intervention: random_start draws a valid random
+        body (contiguous, heading consistent with neck to head, the
+        cell ahead on the board and free) and food from the remaining
+        free cells; obstacles are sampled from free cells other than
+        the body, the food cell's reserve, and the cell ahead, and
+        block movement exactly like walls. The starting length is a
+        board state, not score: score always starts at 0.
         """
         if seed is not None:
             self.rng = random.Random(seed)
             self.episode_seed = seed
-        cy, cx = self.height // 2, self.width // 2
-        self.body = deque([(cy, cx - 2), (cy, cx - 1), (cy, cx)])
-        self.heading = 1  # right
+        if initial_length is not None:
+            self._validate_opening(
+                initial_length,
+                self.obstacle_density if obstacle_density is None
+                else obstacle_density)
+            self.initial_length = initial_length
+        if random_start is not None:
+            self.random_start = bool(random_start)
+        if obstacle_density is not None:
+            self._validate_opening(self.initial_length, obstacle_density)
+            self.obstacle_density = float(obstacle_density)
         self.score = 0
         self.steps = 0
         self.done = False
+        if self.initial_length == 3 and not self.random_start \
+                and self.obstacle_density == 0.0:
+            cy, cx = self.height // 2, self.width // 2
+            self.body = deque([(cy, cx - 2), (cy, cx - 1), (cy, cx)])
+            self.heading = 1  # right
+            self.obstacles = frozenset()
+            self._place_food()
+            return self.encode_state()
+        if self.random_start:
+            body, heading = self._random_body(self.initial_length)
+        else:
+            body, heading = self._extended_body(self.initial_length)
+        self.body = deque(body)
+        self.heading = heading
+        self.obstacles = self._sample_obstacles()
         self._place_food()
         return self.encode_state()
 
+    def _extended_body(self, length):
+        """Deterministic long opening: head at the canonical center,
+        heading right, body extending left along the center row and
+        then serpentining through the rows above. The cell ahead of
+        the head stays free."""
+        cy, cx = self.height // 2, self.width // 2
+        head_first = [(cy, cx)]
+        # Rows cy, cy-1, ...; the center row contributes columns
+        # cx-1 down to 0, each row above the full width, alternating
+        # direction so consecutive cells stay adjacent.
+        row, col, step = cy, cx, -1
+        while len(head_first) < length:
+            nxt = col + step
+            if 0 <= nxt < self.width:
+                col = nxt
+            else:
+                row -= 1
+                if row < 0:
+                    raise ValueError(
+                        f"initial_length {length} does not fit the "
+                        f"deterministic opening on a "
+                        f"{self.width}x{self.height} board; use "
+                        f"random_start for longer snakes")
+                step = -step
+            head_first.append((row, col))
+        return list(reversed(head_first)), 1
+
+    def _random_body(self, length):
+        """A valid random body of the given length, drawn from the
+        environment RNG: contiguous and self-avoiding, heading from
+        neck to head, the cell ahead on the board and not body, so no
+        opening is a forced death. Retries with fresh draws; raises
+        only if no attempt succeeds, which the curriculum lengths
+        (at most 10 on 12x12) never approach."""
+        for _attempt in range(200):
+            heading = self.rng.randrange(4)
+            dr, dc = DIRS[heading]
+            # Head must leave room for the neck behind and a free cell
+            # ahead.
+            heads = [(r, c) for r in range(self.height)
+                     for c in range(self.width)
+                     if 0 <= r - dr < self.height
+                     and 0 <= c - dc < self.width
+                     and 0 <= r + dr < self.height
+                     and 0 <= c + dc < self.width]
+            head = self.rng.choice(heads)
+            ahead = (head[0] + dr, head[1] + dc)
+            path = [head, (head[0] - dr, head[1] - dc)]  # head-first
+            budget = [20000]
+
+            def extend():
+                if len(path) == length:
+                    return True
+                if budget[0] <= 0:
+                    return False
+                budget[0] -= 1
+                tr, tc = path[-1]
+                neighbors = [(tr + d[0], tc + d[1]) for d in DIRS]
+                self.rng.shuffle(neighbors)
+                for cell in neighbors:
+                    if not (0 <= cell[0] < self.height
+                            and 0 <= cell[1] < self.width):
+                        continue
+                    if cell in path or cell == ahead:
+                        continue
+                    path.append(cell)
+                    if extend():
+                        return True
+                    path.pop()
+                return False
+
+            if extend():
+                return list(reversed(path)), heading
+        raise ValueError(
+            f"could not draw a random body of length {length} on a "
+            f"{self.width}x{self.height} board")
+
+    def _sample_obstacles(self):
+        count = round(self.obstacle_density * self.width * self.height)
+        if count == 0:
+            return frozenset()
+        hr, hc = self.body[-1]
+        dr, dc = DIRS[self.heading]
+        reserved = set(self.body) | {(hr + dr, hc + dc)}
+        free = [(r, c) for r in range(self.height)
+                for c in range(self.width)
+                if (r, c) not in reserved]
+        if count >= len(free):
+            raise ValueError(
+                f"obstacle_density {self.obstacle_density} leaves no "
+                f"cell for food on a {self.width}x{self.height} board "
+                f"with length {len(self.body)}")
+        return frozenset(self.rng.sample(free, count))
+
     def _place_food(self):
-        occupied = set(self.body)
+        occupied = set(self.body) | set(getattr(self, "obstacles", ()))
         free = [(r, c) for r in range(self.height) for c in range(self.width)
                 if (r, c) not in occupied]
         self.food = self.rng.choice(free) if free else None
 
     def _cell_blocked(self, r, c, ignore_tail=True):
         if not (0 <= r < self.height and 0 <= c < self.width):
+            return True
+        if (r, c) in getattr(self, "obstacles", ()):
             return True
         body = set(self.body)
         if ignore_tail and len(self.body) > 0:

@@ -151,6 +151,51 @@ def check_split_use(namespace, purpose):
         )
 
 
+# Index allocations per study, so a new study can prove its ranges are
+# fresh instead of re-reading episodes an earlier study already used
+# for selection or final evaluation. Ranges are (start, count) inside
+# one namespace. Training episodes are not allocated here: they come
+# from the train namespace (or the legacy seed convention) and are
+# never read for selection or final evaluation.
+SPLIT_ALLOCATIONS = (
+    {"study": "DA8", "namespace": "test", "start": 0, "count": 500},
+    {"study": "R-09", "namespace": "validation", "start": 0, "count": 200},
+    {"study": "R-09", "namespace": "test", "start": 500, "count": 200},
+    {"study": "R-01", "namespace": "validation", "start": 200, "count": 100},
+    {"study": "R-01", "namespace": "test", "start": 700, "count": 200},
+    {"study": "R-07", "namespace": "validation", "start": 300, "count": 6},
+    {"study": "DA6", "namespace": "test", "start": 2000, "count": 200},
+    {"study": "R-05", "namespace": "validation", "start": 400, "count": 100},
+    {"study": "R-05", "namespace": "test", "start": 900, "count": 100},
+    {"study": "R-05-OOD", "namespace": "validation", "start": 500,
+     "count": 50},
+)
+
+
+def check_split_allocation(namespace, start, count, study):
+    """Refuse an index range that overlaps another study's allocation
+    in the same namespace. A study may re-check its own recorded
+    range; anything else that intersects a recorded range raises, so
+    final-test episodes are never silently re-read as fresh."""
+    if namespace not in NAMESPACES:
+        raise ValueError(f"unknown split namespace {namespace!r}")
+    if start < 0 or count <= 0:
+        raise ValueError(
+            f"allocation must start at >= 0 with count > 0, got "
+            f"start={start!r} count={count!r}")
+    end = start + count - 1
+    for alloc in SPLIT_ALLOCATIONS:
+        if alloc["namespace"] != namespace or alloc["study"] == study:
+            continue
+        lo = alloc["start"]
+        hi = alloc["start"] + alloc["count"] - 1
+        if start <= hi and lo <= end:
+            raise ValueError(
+                f"split allocation overlap: {study} {namespace} "
+                f"{start}-{end} intersects {alloc['study']} "
+                f"{namespace} {lo}-{hi}")
+
+
 def build_splits_manifest():
     """The committed ``runs/splits_manifest.json`` document, built from
     this module so the file and the code can never disagree. Sample keys
