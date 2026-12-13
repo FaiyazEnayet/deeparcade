@@ -98,7 +98,7 @@ class MCTSPlayer:
     """
 
     def __init__(self, simulations=300, rollout_steps=FIXED_ROLLOUT_STEPS,
-                 c=1.0, seed=None, rollout="greedy"):
+                 c=1.0, seed=None, rollout="greedy", leaf_evaluator=None):
         if rollout not in ("greedy", "random"):
             raise ValueError(
                 f"unknown rollout {rollout!r}; expected 'greedy' or 'random'")
@@ -107,7 +107,19 @@ class MCTSPlayer:
         self.c = c
         self.rng = random.Random(seed)
         self.rollout = rollout
+        # Optional learned leaf evaluation (R-08): when set, a
+        # simulation that reaches a live leaf is scored by
+        # leaf_evaluator(body, food, heading, walls, w, h), which
+        # returns the discounted future food count from that leaf,
+        # instead of by a greedy rollout. The default None keeps the
+        # shipped search exactly as it was, RNG stream included: the
+        # evaluator is never called and no extra draw is made.
+        # last_leaf_evaluations counts evaluator calls in the most
+        # recent search, so the compute ledger can report them
+        # separately from simulator calls.
+        self.leaf_evaluator = leaf_evaluator
         self.last_search_seconds = None
+        self.last_leaf_evaluations = 0
 
     # ---- state helpers (lightweight tuples, no env copies) ----
     @staticmethod
@@ -306,6 +318,7 @@ class MCTSPlayer:
 
         root = _Node(None, None)
         gamma = 0.95
+        leaf_evaluations = 0
         for _ in range(self.simulations):
             # --- selection ---
             # Every simulation replays from the root state, so the
@@ -345,8 +358,17 @@ class MCTSPlayer:
                     path_value += disc
                 disc *= gamma
             # --- simulation ---
-            if dead or outcome == "timeout":
+            if dead or outcome == "timeout" or (
+                    outcome == "win" and self.leaf_evaluator is not None):
+                # A win has no future food to value, so the learned
+                # leaf scoring stops at the path value. The rollout
+                # path keeps its historical sentinel behavior (and
+                # RNG draw pattern) exactly as recorded.
                 value = path_value
+            elif self.leaf_evaluator is not None:
+                leaf_evaluations += 1
+                value = path_value + disc * self.leaf_evaluator(
+                    tuple(body), food, heading, walls, w, h)
             else:
                 # A win inside the tree keeps the historical no-food
                 # sentinel, so the rollout below runs exactly as it
@@ -369,6 +391,7 @@ class MCTSPlayer:
             if ch.visits > best_v:
                 best_v, best_a = ch.visits, a
         self.last_search_seconds = time.perf_counter() - search_started
+        self.last_leaf_evaluations = leaf_evaluations
         return best_a
 
     def act(self, env, walls=frozenset()):

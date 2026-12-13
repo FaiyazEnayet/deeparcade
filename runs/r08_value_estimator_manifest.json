@@ -1,0 +1,74 @@
+{
+  "kind": "deeparcade-value-estimator-manifest",
+  "schema_version": 1,
+  "label": "trained-value-guided search hybrid",
+  "frozen": true,
+  "value_units": "discounted future food count",
+  "gamma": 0.95,
+  "encoder_variant": "age",
+  "board": [
+    12,
+    12
+  ],
+  "checkpoint_sha256": "ce48dbab6ca4040049f4dd3bde7760595fc2168a132022618e30ea5c4e0270da",
+  "training_data_sha256": "dfaf59d11188dc19a37ad911ea3a33b7ed30bb11f1924112bc7ab33bf7e36a7f",
+  "training": {
+    "namespace": "train",
+    "start": 0,
+    "count": 1200
+  },
+  "training_record": {
+    "training_data_sha256": "dfaf59d11188dc19a37ad911ea3a33b7ed30bb11f1924112bc7ab33bf7e36a7f",
+    "fit": {
+      "start": 0,
+      "count": 1200,
+      "episodes": 1200,
+      "samples": 219640,
+      "mean_score": 17.35333333333333,
+      "mean_steps": 183.03333333333333,
+      "mean_target": 1.6912319660186768
+    },
+    "internal_holdout": {
+      "start": 1200,
+      "count": 200,
+      "episodes": 200,
+      "samples": 36896,
+      "mean_score": 17.46,
+      "mean_steps": 184.48,
+      "mean_target": 1.7008600234985352,
+      "mse": 0.28517861302428316,
+      "mae": 0.4154839083513589,
+      "mean_predictor_mse": 0.5433740615844727
+    },
+    "fit_metrics": {
+      "mse": 0.28667852939792593,
+      "mae": 0.41664669694763307,
+      "mean_predictor_mse": 0.5537207722663879,
+      "mean_target": 1.6912319660186768
+    },
+    "epoch_losses": [
+      0.4603754044859988,
+      0.32137661348967966,
+      0.3049516719572098,
+      0.29697085355848285,
+      0.29184858036201916
+    ],
+    "hyperparameters": {
+      "behavior_policy": "greedy heuristic with safe exploration: uniform non-lethal action with probability 0.1",
+      "exploration_epsilon": 0.1,
+      "encoder_variant": "age",
+      "channels": [
+        16,
+        32
+      ],
+      "pool_size": 2,
+      "hidden": 64,
+      "epochs": 5,
+      "batch_size": 256,
+      "learning_rate": 0.001,
+      "optimizer": "Adam",
+      "loss": "MSE on discounted return-to-go",
+      "seed": 12345
+    }
+  }
+}
