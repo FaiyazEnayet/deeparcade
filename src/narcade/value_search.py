@@ -730,3 +730,430 @@ def validate_baseline_document(doc):
                 f"baseline summary {key} is {actual!r}, "
                 f"recomputes to {expected!r}")
     return doc
+
+
+# ------------------------------------------------------------ part 2 arms
+#
+# Part 2 trains and freezes the value estimator (see
+# narcade.value_estimator), then plays the three arms paired on the
+# same held-out episodes. The arm players below are estimator-agnostic:
+# they take a value_fn(body, food, heading, walls, width, height)
+# returning the contract value of a live state, so the search logic
+# here stays free of the torch-backed estimator and is testable with
+# known-answer value functions. Nothing here activates by default and
+# the shipped tiers do not use these players.
+
+import random as _random
+
+from .mcts import MCTSPlayer as _MCTSPlayer
+
+# Declared before any held-out read in part 2, and not tuned on
+# validation or test: one estimator configuration, one training
+# range, one episode count per split. Validation is read to report
+# the ablation, not to select among variants, and the test range is
+# read once after the estimator is frozen.
+TRAIN_FIT_START = 0
+TRAIN_FIT_COUNT = 1200
+TRAIN_HOLDOUT_START = 1200
+TRAIN_HOLDOUT_COUNT = 200
+ABLATION_EPISODES = 10
+# The contract value is a discounted count of future food, so it
+# lies in [0, sum_t gamma**t] = [0, 20]. Estimator predictions are
+# clipped to that range before they can guide search; a prediction
+# outside it is extrapolation, not information.
+VALUE_CLIP_MAX = 1.0 / (1.0 - GAMMA)
+
+
+def clip_value(value):
+    """Clip a predicted value to the contract range [0, 20]."""
+    if not math.isfinite(value):
+        raise ValueSearchError(f"value prediction must be finite, got {value!r}")
+    return min(max(float(value), 0.0), VALUE_CLIP_MAX)
+
+
+def discounted_returns_to_go(ate_flags, gamma=GAMMA):
+    """Return-to-go target for every step of one trajectory.
+
+    ``targets[t] = sum_{k>=t} gamma**(k-t) * ate_flags[k]``, the
+    contract value realized by the trajectory from step t onward.
+    Death, a win and the step cap end the trajectory, so no term
+    beyond the recorded flags contributes, matching the oracle.
+    """
+    if not 0.0 < gamma <= 1.0:
+        raise ValueSearchError(f"gamma must be in (0, 1], got {gamma}")
+    targets = [0.0] * len(ate_flags)
+    running = 0.0
+    for t in range(len(ate_flags) - 1, -1, -1):
+        running = (1.0 if ate_flags[t] else 0.0) + gamma * running
+        targets[t] = running
+    return targets
+
+
+class ValueOnlyPlayer:
+    """The value_only arm: one-step lookahead, no tree, no rollouts.
+
+    Each relative action is stepped once through the exact simulator
+    transition (a food respawn after an eat is sampled from the
+    player's seeded stream, as the open-loop tree samples it) and
+    scored in contract units: food eaten on the step, plus gamma
+    times the frozen estimator's value of the successor. Death scores
+    exactly 0 future food, a win or timeout scores only the food
+    eaten on the step, matching the oracle. Ties break in the fixed
+    action order. The arm spends no simulator calls in the contract
+    sense (one simulator call is one MCTS simulation); its cost is
+    the value evaluations, counted per decision.
+    """
+
+    def __init__(self, value_fn, seed=None):
+        self.value_fn = value_fn
+        self.rng = _random.Random(seed)
+        self._transition = _MCTSPlayer(simulations=1)
+        self.last_value_evaluations = 0
+
+    def action_values(self, env, walls=frozenset()):
+        """Contract-unit score of each relative action from env."""
+        if env.done or env.food is None:
+            raise RuntimeError(
+                "action_values() called on finished episode; "
+                "call reset() first")
+        body = list(env.body)
+        evaluations = 0
+        scores = {}
+        for action in ACTIONS:
+            new_body, food, heading, ate, dead, outcome = \
+                self._transition._step_state(
+                    body, env.food, env.heading, walls,
+                    env.width, env.height, action, self.rng,
+                    steps=env.steps, max_steps=env.max_steps)
+            immediate = 1.0 if ate else 0.0
+            if dead or outcome in ("win", "timeout"):
+                scores[action] = immediate if not dead else 0.0
+            else:
+                evaluations += 1
+                scores[action] = immediate + GAMMA * clip_value(
+                    self.value_fn(tuple(new_body), food, heading, walls,
+                                  env.width, env.height))
+        self.last_value_evaluations = evaluations
+        return scores
+
+    def act(self, env, walls=frozenset()):
+        scores = self.action_values(env, walls=walls)
+        best = ACTIONS[0]
+        for action in ACTIONS[1:]:
+            if scores[action] > scores[best]:
+                best = action
+        return best
+
+
+class HybridPlayer(_MCTSPlayer):
+    """The hybrid arm: UCT search with learned leaf evaluation.
+
+    Identical selection, expansion and backpropagation to pure
+    search at the same simulation budget; the one change is that a
+    live leaf is scored by the frozen estimator (clipped to the
+    contract range) instead of a greedy rollout. This is the
+    trained-value-guided search hybrid: the search is untrained, the
+    leaf value is trained, and the label says both.
+    """
+
+    def __init__(self, simulations, value_fn, seed=None, c=1.0):
+        def leaf(body, food, heading, walls, width, height):
+            return clip_value(
+                value_fn(body, food, heading, walls, width, height))
+
+        super().__init__(simulations=simulations, c=c, seed=seed,
+                         rollout="greedy", leaf_evaluator=leaf)
+        self.value_fn = value_fn
+
+    @property
+    def last_value_evaluations(self):
+        return self.last_leaf_evaluations
+
+
+# ------------------------------------------------------- ablation document
+
+ABLATION_SCHEMA_VERSION = 1
+ABLATION_SPLITS = ("validation", "test")
+_SPLIT_RANGES = {
+    "validation": (VALIDATION_START, VALIDATION_COUNT),
+    "test": (TEST_START, TEST_COUNT),
+}
+
+
+def summarize_arm_rows(rows):
+    """Recompute one arm's summary from its per-episode rows."""
+    if not rows:
+        raise ValueSearchError("ablation arm has no episode rows")
+    latencies = [seconds for row in rows
+                 for seconds in row["decision_seconds"]]
+    decisions = sum(row["decisions"] for row in rows)
+    return {
+        "episodes": len(rows),
+        "mean_score": sum(row["score"] for row in rows) / len(rows),
+        "mean_steps": sum(row["steps"] for row in rows) / len(rows),
+        "total_simulator_calls": sum(
+            row["simulator_calls"] for row in rows),
+        "total_value_evaluations": sum(
+            row["value_evaluations"] for row in rows),
+        "decisions": decisions,
+        "simulator_calls_per_decision": (
+            sum(row["simulator_calls"] for row in rows) / decisions),
+        "value_evaluations_per_decision": (
+            sum(row["value_evaluations"] for row in rows) / decisions),
+        "p50_decision_seconds": percentile(latencies, 0.5),
+        "p95_decision_seconds": percentile(latencies, 0.95),
+        "meets_wall_ceiling": (
+            percentile(latencies, 0.95) <= WALL_SECONDS_CEILING),
+    }
+
+
+def _paired_differences(rows_a, rows_b):
+    """Per-episode score differences a - b on paired indices."""
+    if [row["index"] for row in rows_a] != [row["index"] for row in rows_b]:
+        raise ValueSearchError(
+            "paired rows must cover the same episode indices in order")
+    diffs = [a["score"] - b["score"] for a, b in zip(rows_a, rows_b)]
+    return {
+        "episodes": len(diffs),
+        "score_differences": diffs,
+        "mean_score_difference": sum(diffs) / len(diffs),
+        "episodes_ahead": sum(1 for d in diffs if d > 0),
+        "episodes_tied": sum(1 for d in diffs if d == 0),
+        "episodes_behind": sum(1 for d in diffs if d < 0),
+    }
+
+
+def _split_document(arm_rows):
+    """Assemble one split: rows, recomputed summaries, paired diffs.
+
+    ``arm_rows`` maps "pure_search" and "hybrid" to {budget: rows}
+    and "value_only" to its single row list (the arm spends neither
+    simulation budget, so it is played once per split and reported
+    once, with its value evaluations as its compute).
+    """
+    arms = {}
+    for arm in ("pure_search", "hybrid"):
+        arms[arm] = {}
+        for budget in SIMULATION_BUDGETS:
+            rows = arm_rows[arm][budget]
+            arms[arm][str(budget)] = {
+                "simulations_per_decision": budget,
+                "rows": rows,
+                "summary": summarize_arm_rows(rows),
+            }
+    value_rows = arm_rows["value_only"]
+    arms["value_only"] = {
+        "simulations_per_decision": 0,
+        "rows": value_rows,
+        "summary": summarize_arm_rows(value_rows),
+    }
+    paired = {}
+    for budget in SIMULATION_BUDGETS:
+        paired[f"hybrid_minus_pure_search_{budget}"] = _paired_differences(
+            arm_rows["hybrid"][budget], arm_rows["pure_search"][budget])
+    paired["value_only_minus_pure_search_40"] = _paired_differences(
+        value_rows, arm_rows["pure_search"][40])
+    paired["hybrid_40_minus_value_only"] = _paired_differences(
+        arm_rows["hybrid"][40], value_rows)
+    return {"arms": arms, "paired": paired}
+
+
+def build_ablation_document(split_rows, manifest, *, code_commit=None,
+                            platform_name=None, notes=""):
+    """Assemble the part 2 ablation document from measured rows.
+
+    ``split_rows`` maps each split name to the arm_rows structure of
+    ``_split_document``. The embedded part 1 contract is the design
+    the study was declared under; its status block describes part 1
+    and is superseded by ``status`` here, which records what part 2
+    actually ran. The manifest is validated before it can enter the
+    document, so an unfrozen or wrongly trained estimator cannot be
+    reported as the study's estimator.
+    """
+    validate_value_manifest(manifest)
+    splits = {}
+    for split in ABLATION_SPLITS:
+        if split not in split_rows:
+            raise ValueSearchError(f"ablation document is missing {split}")
+        splits[split] = _split_document(split_rows[split])
+    episodes = len(split_rows["validation"]["value_only"])
+    doc = {
+        "schema_version": ABLATION_SCHEMA_VERSION,
+        "study": STUDY_ID,
+        "label": HYBRID_LABEL,
+        "contract": build_ablation_contract(),
+        "status": {
+            "part": 2,
+            "value_estimator_trained": True,
+            "value_estimator_frozen_before_held_out": True,
+            "value_only_run": True,
+            "hybrid_run": True,
+            "test_read": True,
+            "test_reads": 1,
+            "tuning_on_test": False,
+            "performance_promotion": False,
+        },
+        "manifest": manifest,
+        "config": {
+            "board": [BOARD, BOARD],
+            "episode_max_steps": EPISODE_MAX_STEPS,
+            "simulation_budgets": list(SIMULATION_BUDGETS),
+            "wall_seconds_ceiling": WALL_SECONDS_CEILING,
+            "rollout_steps": FIXED_ROLLOUT_STEPS,
+            "episodes_per_split": episodes,
+            "validation": {"start": VALIDATION_START, "count": episodes},
+            "test": {"start": TEST_START, "count": episodes},
+            "pairing": (
+                "Every arm plays the same episode indices from the "
+                "constructor opening, fresh player per episode seeded "
+                "with the episode policy key, arms interleaved per "
+                "episode so latency is measured under shared machine "
+                "conditions."),
+            "compute_normalization": (
+                "Pure search and the hybrid share simulator calls "
+                "per decision at each budget and the wall-clock "
+                "ceiling; value evaluations are counted separately. "
+                "Value-only spends no simulator calls and at most "
+                "three value evaluations per decision."),
+        },
+        "splits": splits,
+        "code_commit": code_commit,
+        "platform": platform_name,
+        "notes": notes,
+    }
+    validate_ablation_document(doc)
+    return doc
+
+
+def _validate_arm_rows(rows, split, arm, budget, episodes):
+    start, reserved = _SPLIT_RANGES[split]
+    if len(rows) != episodes or episodes > reserved:
+        raise ValueSearchError(
+            f"{split} {arm} must hold {episodes} rows inside the "
+            f"reserved {reserved}, got {len(rows)}")
+    for offset, row in enumerate(rows):
+        where = f"{split} {arm} row {offset}"
+        if row.get("index") != start + offset:
+            raise ValueSearchError(
+                f"{where} must be index {start + offset}, "
+                f"got {row.get('index')!r}")
+        if row.get("decisions") != row.get("steps"):
+            raise ValueSearchError(f"{where}: decisions != steps")
+        if row.get("simulator_calls") != row["decisions"] * budget:
+            raise ValueSearchError(
+                f"{where}: simulator_calls must be decisions * {budget}")
+        evaluations = row.get("value_evaluations", -1)
+        if arm == "pure_search" and evaluations != 0:
+            raise ValueSearchError(
+                f"{where}: pure search spends no value evaluations")
+        if arm == "hybrid" and not 0 <= evaluations <= \
+                row["decisions"] * budget:
+            raise ValueSearchError(
+                f"{where}: hybrid value evaluations out of range")
+        if arm == "value_only" and not 0 <= evaluations <= \
+                3 * row["decisions"]:
+            raise ValueSearchError(
+                f"{where}: value-only evaluations out of range")
+        if len(row.get("decision_seconds") or []) != row["decisions"]:
+            raise ValueSearchError(
+                f"{where}: decision_seconds must hold one timing "
+                f"per decision")
+        if row.get("score", -1) < 0 or not 0 < row.get("steps", 0) \
+                <= EPISODE_MAX_STEPS:
+            raise ValueSearchError(f"{where}: not a played episode")
+
+
+def validate_ablation_document(doc):
+    """Recompute an ablation document from its rows and refuse drift.
+
+    Every summary and paired difference must recompute from the
+    stored rows, rows must be the declared split episodes in order
+    with exact simulator-call accounting, the manifest must pass the
+    frozen-estimator validation, and the status must record exactly
+    one test read with no tuning on it.
+    """
+    if not isinstance(doc, dict):
+        raise ValueSearchError("ablation document must be a JSON object")
+    if doc.get("schema_version") != ABLATION_SCHEMA_VERSION:
+        raise ValueSearchError(
+            f"unsupported ablation schema_version "
+            f"{doc.get('schema_version')!r}")
+    if doc.get("study") != STUDY_ID or doc.get("label") != HYBRID_LABEL:
+        raise ValueSearchError(
+            "ablation document must be the R-08 trained-value-guided "
+            "search hybrid study")
+    validate_ablation_contract(doc.get("contract") or {})
+    validate_value_manifest(doc.get("manifest") or {})
+    status = doc.get("status") or {}
+    if status.get("part") != 2 or status.get("test_reads") != 1 \
+            or status.get("tuning_on_test") is not False \
+            or status.get("performance_promotion") is not False:
+        raise ValueSearchError(
+            f"ablation status must record part 2, one test read, no "
+            f"tuning on test and no promotion, got {status!r}")
+    config = doc.get("config") or {}
+    episodes = config.get("episodes_per_split")
+    if not isinstance(episodes, int) or episodes <= 0:
+        raise ValueSearchError(
+            f"episodes_per_split must be positive, got {episodes!r}")
+    for key, expected in {
+            "board": [BOARD, BOARD],
+            "episode_max_steps": EPISODE_MAX_STEPS,
+            "simulation_budgets": list(SIMULATION_BUDGETS),
+            "wall_seconds_ceiling": WALL_SECONDS_CEILING,
+            "rollout_steps": FIXED_ROLLOUT_STEPS,
+            "validation": {"start": VALIDATION_START, "count": episodes},
+            "test": {"start": TEST_START, "count": episodes},
+    }.items():
+        if config.get(key) != expected:
+            raise ValueSearchError(
+                f"ablation config {key} must be {expected!r}, "
+                f"got {config.get(key)!r}")
+    splits = doc.get("splits") or {}
+    for split in ABLATION_SPLITS:
+        split_doc = splits.get(split) or {}
+        arms = split_doc.get("arms") or {}
+        arm_rows = {"pure_search": {}, "hybrid": {}}
+        for arm in ("pure_search", "hybrid"):
+            for budget in SIMULATION_BUDGETS:
+                entry = (arms.get(arm) or {}).get(str(budget)) or {}
+                if entry.get("simulations_per_decision") != budget:
+                    raise ValueSearchError(
+                        f"{split} {arm} budget entry {budget} is "
+                        f"mislabeled")
+                rows = entry.get("rows") or []
+                _validate_arm_rows(rows, split, arm, budget, episodes)
+                arm_rows[arm][budget] = rows
+                _require_summary(entry.get("summary") or {},
+                                 summarize_arm_rows(rows),
+                                 f"{split} {arm} {budget}")
+        value_entry = arms.get("value_only") or {}
+        if value_entry.get("simulations_per_decision") != 0:
+            raise ValueSearchError(
+                f"{split} value_only must spend no simulator calls")
+        value_rows = value_entry.get("rows") or []
+        _validate_arm_rows(value_rows, split, "value_only", 0, episodes)
+        arm_rows["value_only"] = value_rows
+        _require_summary(value_entry.get("summary") or {},
+                         summarize_arm_rows(value_rows),
+                         f"{split} value_only")
+        expected_paired = _split_document(arm_rows)["paired"]
+        if split_doc.get("paired") != expected_paired:
+            raise ValueSearchError(
+                f"{split} paired differences do not recompute "
+                f"from the rows")
+    return doc
+
+
+def _require_summary(stored, recomputed, where):
+    for key, expected in recomputed.items():
+        actual = stored.get(key)
+        if isinstance(expected, float):
+            if actual is None or abs(actual - expected) > 1e-12:
+                raise ValueSearchError(
+                    f"{where} summary {key} is {actual!r}, "
+                    f"recomputes to {expected!r}")
+        elif actual != expected:
+            raise ValueSearchError(
+                f"{where} summary {key} is {actual!r}, "
+                f"recomputes to {expected!r}")
