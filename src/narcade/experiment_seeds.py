@@ -172,6 +172,9 @@ SPLIT_ALLOCATIONS = (
     {"study": "R-02", "namespace": "validation", "start": 600,
      "count": 60},
     {"study": "R-02", "namespace": "test", "start": 4000, "count": 60},
+    {"study": "R-08", "namespace": "validation", "start": 700,
+     "count": 60},
+    {"study": "R-08", "namespace": "test", "start": 4100, "count": 60},
 )
 
 
