@@ -12,6 +12,12 @@ from collections import Counter
 
 from narcade.mcts import MCTSPlayer
 from narcade.policies import GreedyPolicy, QTablePolicy, RandomPolicy
+from narcade.risk_labels import (
+    label_definitions,
+    label_trace,
+    record_episode,
+    summarize_labels,
+)
 from narcade.snake import SnakeEnv
 from scripts.evaluate import DQNPolicy
 
@@ -91,12 +97,35 @@ def analyze(policy_fn, n, seed0, mcts_sims=None):
     return summarize_rows(analyze_rows(policy_fn, n, seed0=seed0))
 
 
+def analyze_risk(policy_fn, n, seed0=0, model_id="policy"):
+    """Cause-specific failure labels for one policy (Stage 3 R-06).
+
+    Records each episode as a trace and labels it with the
+    deterministic definitions in narcade.risk_labels, then reports
+    score alongside terminal-risk metrics. Opt-in only: analyze()
+    and the default report above are unchanged, and no policy reads
+    these labels."""
+    rows = []
+    for i in range(n):
+        env = SnakeEnv(seed=seed0 + i)
+        # Same legacy opening as analyze_rows: the bare reset plays
+        # the second draw, so risk rows line up with detail rows.
+        env.reset()
+        trace = record_episode(
+            policy_fn, env, f"legacy:{seed0 + i}", model_id)
+        rows.append(label_trace(trace))
+    return {"summary": summarize_labels(rows), "episodes": rows}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=RUNS)
     ap.add_argument("--n", type=int, default=200)
     ap.add_argument("--mcts_n", type=int, default=30)
     ap.add_argument("--mcts_sims", type=int, default=80)
+    ap.add_argument("--risk", action="store_true",
+                    help="also write moves_risk.json with R-06 "
+                         "cause-specific failure labels per policy")
     args = ap.parse_args()
 
     with open(os.path.join(args.out, "qtable.json")) as f:
@@ -126,6 +155,17 @@ def main():
         json.dump(out, f, indent=2)
     with open(os.path.join(args.out, "moves_detail.json"), "w") as f:
         json.dump(detail, f, indent=2)
+    if args.risk:
+        risk = {"definitions": label_definitions(), "policies": {}}
+        for name, (fn, n) in policies.items():
+            print(f"labeling {name}...", flush=True)
+            risk["policies"][name] = analyze_risk(
+                fn, n, seed0=31000, model_id=name)
+        print("labeling grandmaster...", flush=True)
+        risk["policies"]["grandmaster"] = analyze_risk(
+            mcts.act, args.mcts_n, seed0=33000, model_id="grandmaster")
+        with open(os.path.join(args.out, "moves_risk.json"), "w") as f:
+            json.dump(risk, f, indent=2)
     for k, v in out.items():
         print(f"  {k:12s} actions={v['actions']} deaths={v['deaths']} "
               f"food/100steps={v['food_per_100_steps']}")
