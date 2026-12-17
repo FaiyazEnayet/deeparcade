@@ -20,6 +20,14 @@ reports the win with outcome "win" (see _step_state). Second, the
 timeout is modeled from the environment step count, so the search stops
 valuing food it can no longer reach before the limit.
 
+DA5 adds opt-in budgeted search on top of the shipped player: a
+node budget that caps tree size, a wall-clock deadline that truncates
+the simulation loop between simulations, and model-guided rollouts
+that score each safe successor with a learned value function. All
+three are off by default and the default search consumes the RNG
+stream exactly as before. Budgeted and model-guided arms are study
+configurations; nothing activates by default.
+
 R-07 investigated, and did not adopt, incremental body
 representation, reusable arrays, fast free-cell sampling and
 state-keyed subtree reuse. Measured latency is dominated by the
@@ -98,10 +106,35 @@ class MCTSPlayer:
     """
 
     def __init__(self, simulations=300, rollout_steps=FIXED_ROLLOUT_STEPS,
-                 c=1.0, seed=None, rollout="greedy", leaf_evaluator=None):
-        if rollout not in ("greedy", "random"):
+                 c=1.0, seed=None, rollout="greedy", leaf_evaluator=None,
+                 node_budget=None, deadline_seconds=None,
+                 rollout_value_fn=None):
+        if rollout not in ("greedy", "random", "model"):
             raise ValueError(
-                f"unknown rollout {rollout!r}; expected 'greedy' or 'random'")
+                f"unknown rollout {rollout!r}; expected 'greedy', "
+                "'random' or 'model'")
+        if rollout == "model" and rollout_value_fn is None:
+            raise ValueError(
+                "rollout='model' requires rollout_value_fn, the learned "
+                "value function that guides each rollout step")
+        if rollout != "model" and rollout_value_fn is not None:
+            raise ValueError(
+                "rollout_value_fn only applies with rollout='model'; "
+                f"got rollout={rollout!r}")
+        if node_budget is not None and (
+                not isinstance(node_budget, int)
+                or isinstance(node_budget, bool) or node_budget < 1):
+            raise ValueError(
+                f"node_budget must be an int >= 1 (the root counts), "
+                f"got {node_budget!r}")
+        if deadline_seconds is not None and (
+                not isinstance(deadline_seconds, (int, float))
+                or isinstance(deadline_seconds, bool)
+                or not math.isfinite(deadline_seconds)
+                or deadline_seconds <= 0):
+            raise ValueError(
+                f"deadline_seconds must be a positive finite number, "
+                f"got {deadline_seconds!r}")
         self.simulations = simulations
         self.rollout_steps = rollout_steps
         self.c = c
@@ -118,8 +151,24 @@ class MCTSPlayer:
         # recent search, so the compute ledger can report them
         # separately from simulator calls.
         self.leaf_evaluator = leaf_evaluator
+        # Budgeted search (DA5), all opt-in. node_budget caps the
+        # number of tree nodes created, root included; once it is
+        # reached, simulations keep selecting and rolling out from
+        # the deepest existing node instead of expanding, so the
+        # simulation count is still honored and the cap is exact.
+        # deadline_seconds caps wall time, checked between
+        # simulations: at least one simulation always completes, so
+        # the answer comes from search, and overshoot is at most one
+        # simulation. rollout_value_fn guides rollout="model" steps.
+        # last_search_diagnostics records what the most recent search
+        # actually spent; it is None before the first search.
+        self.node_budget = node_budget
+        self.deadline_seconds = deadline_seconds
+        self.rollout_value_fn = rollout_value_fn
         self.last_search_seconds = None
         self.last_leaf_evaluations = 0
+        self.last_rollout_value_evaluations = 0
+        self.last_search_diagnostics = None
 
     # ---- state helpers (lightweight tuples, no env copies) ----
     @staticmethod
@@ -186,6 +235,62 @@ class MCTSPlayer:
         if safe:
             return self.rng.choice(safe)
         return None
+
+    def _model_rollout_action(self, body, food, heading, walls, w, h,
+                              rng, steps=0, max_steps=None):
+        """Model-guided rollout move (DA5).
+
+        Every safe move, by the same safe-move rule the greedy and
+        random rollouts use, is stepped once through the simulator
+        and scored in discounted-food units: food eaten on the step
+        plus gamma times the learned value of the successor, clipped
+        to the value contract range [0, 20]. Death is already
+        excluded by the safe set; a win or timeout scores only the
+        food eaten on the step. The best score wins, ties break in
+        the fixed action order, and each value call is counted in
+        last_rollout_value_evaluations.
+
+        Stochastic-search note: scoring an eating move samples its
+        food respawn from the shared RNG stream, and the rollout
+        then steps the chosen move again, sampling the respawn it
+        actually plays. The evaluated successor and the played
+        successor can therefore carry different food after an eat.
+        That is the same open-loop sampling the tree itself uses,
+        stated here rather than hidden; a fixed seed still
+        reproduces the whole search exactly.
+        """
+        if food is None:
+            return None
+        hr, hc = body[-1]
+        body_set = set(body)
+        best, best_score = None, None
+        for a in ACTIONS:
+            hh = _rel_heading(heading, a)
+            dr, dc = DIRS[hh]
+            nr, nc = hr + dr, hc + dc
+            tail = body[0]
+            occ = body_set - {tail} if (nr, nc) != food else body_set
+            if not (0 <= nr < h and 0 <= nc < w) or (nr, nc) in occ \
+                    or (nr, nc) in walls:
+                continue
+            new_body, new_food, new_heading, ate, dead, outcome = \
+                self._step_state(body, food, heading, walls, w, h, a,
+                                 rng, steps=steps, max_steps=max_steps)
+            immediate = 1.0 if ate else 0.0
+            if dead or outcome in ("win", "timeout"):
+                score = immediate if not dead else 0.0
+            else:
+                value = self.rollout_value_fn(
+                    tuple(new_body), new_food, new_heading, walls, w, h)
+                self.last_rollout_value_evaluations += 1
+                if not math.isfinite(value):
+                    raise ValueError(
+                        f"rollout value function returned {value!r}; "
+                        "predictions must be finite")
+                score = immediate + 0.95 * min(max(float(value), 0.0), 20.0)
+            if best_score is None or score > best_score:
+                best_score, best = score, (a, hh, nr, nc)
+        return best
 
     def _step_state(self, body, food, heading, walls, w, h, action, rng,
                     steps=0, max_steps=None):
@@ -257,14 +362,20 @@ class MCTSPlayer:
         if food is None:
             return 0.0
         disc, value = disc0, 0.0
+        terminated = False
         for _ in range(self.rollout_steps):
             if self.rollout == "random":
                 mv = self._random_rollout_action(
                     body, food, heading, walls, w, h)
+            elif self.rollout == "model":
+                mv = self._model_rollout_action(
+                    body, food, heading, walls, w, h, rng,
+                    steps=steps, max_steps=max_steps)
             else:
                 mv = self._greedy_rollout_action(
                     body, food, heading, walls, w, h)
             if mv is None:
+                terminated = True
                 break
             a, hh, nr, nc = mv
             body, food, heading, ate, dead, outcome = self._step_state(
@@ -272,12 +383,32 @@ class MCTSPlayer:
                 steps=steps, max_steps=max_steps)
             steps += 1
             if dead:
+                terminated = True
                 break
             if ate:
                 value += disc
             if outcome == "timeout":
+                terminated = True
                 break
             disc *= gamma
+        if self.rollout == "model" and not terminated \
+                and food is not None and food != _NO_FOOD:
+            # Horizon bootstrap (DA5): a short model-guided rollout
+            # ends by horizon, not by death, so the learned value of
+            # the final state stands in for the food beyond the
+            # horizon, discounted to the rollout start. Without it
+            # a 5-step rollout return is near zero for every action
+            # and the search has no signal to rank them. Death,
+            # timeout and no-safe-move endings add nothing: their
+            # future food is genuinely zero.
+            estimate = self.rollout_value_fn(
+                tuple(body), food, heading, walls, w, h)
+            self.last_rollout_value_evaluations += 1
+            if not math.isfinite(estimate):
+                raise ValueError(
+                    f"rollout value function returned {estimate!r}; "
+                    "predictions must be finite")
+            value += disc * min(max(float(estimate), 0.0), 20.0)
         return value
 
     def _uct(self, node):
@@ -319,7 +450,23 @@ class MCTSPlayer:
         root = _Node(None, None)
         gamma = 0.95
         leaf_evaluations = 0
+        self.last_rollout_value_evaluations = 0
+        nodes_created = 1
+        node_budget_hit = False
+        deadline_hit = False
+        simulations_completed = 0
         for _ in range(self.simulations):
+            if simulations_completed >= 1 \
+                    and self.deadline_seconds is not None \
+                    and time.perf_counter() - search_started \
+                    >= self.deadline_seconds:
+                # Timeout dynamics: the deadline is checked between
+                # simulations, never inside one, so a truncated
+                # search always returns the best action of the
+                # simulations it completed and overshoots the
+                # deadline by at most one simulation.
+                deadline_hit = True
+                break
             # --- selection ---
             # Every simulation replays from the root state, so the
             # step count restarts at the environment step count.
@@ -345,9 +492,17 @@ class MCTSPlayer:
                     path_value += disc
                 disc *= gamma
             # --- expansion ---
-            if not dead and outcome != "timeout" and node.untried:
+            if not dead and outcome != "timeout" and node.untried \
+                    and self.node_budget is not None \
+                    and nodes_created >= self.node_budget:
+                # Node budget reached: this simulation rolls out
+                # from the deepest existing node instead of
+                # expanding, so the tree never exceeds the cap.
+                node_budget_hit = True
+            elif not dead and outcome != "timeout" and node.untried:
                 a = node.untried.pop(rng.randrange(len(node.untried)))
                 child = _Node(node, a)
+                nodes_created += 1
                 node.children[a] = child
                 node = child
                 body, food, heading, ate, dead, outcome = self._step_state(
@@ -384,14 +539,38 @@ class MCTSPlayer:
                 node.visits += 1
                 node.value += value
                 node = node.parent
+            simulations_completed += 1
 
         # most-visited child = best action
-        best_a, best_v = STRAIGHT, -1
+        best_a, best_v = None, -1
         for a, ch in root.children.items():
             if ch.visits > best_v:
                 best_v, best_a = ch.visits, a
-        self.last_search_seconds = time.perf_counter() - search_started
+        if best_a is None:
+            # No child could be created (a node budget of 1): fall
+            # back to the greedy safe move toward the food, or
+            # STRAIGHT when no safe move exists.
+            mv = self._greedy_rollout_action(
+                list(root_body), root_food, root_heading, walls, w, h)
+            best_a = mv[0] if mv is not None else STRAIGHT
+        elapsed = time.perf_counter() - search_started
+        self.last_search_seconds = elapsed
         self.last_leaf_evaluations = leaf_evaluations
+        self.last_search_diagnostics = {
+            "simulations_requested": self.simulations,
+            "simulations_completed": simulations_completed,
+            "nodes_created": nodes_created,
+            "node_budget": self.node_budget,
+            "node_budget_hit": node_budget_hit,
+            "deadline_seconds": self.deadline_seconds,
+            "deadline_hit": deadline_hit,
+            "elapsed_seconds": elapsed,
+            "leaf_evaluations": leaf_evaluations,
+            "rollout_value_evaluations":
+                self.last_rollout_value_evaluations,
+            "root_visits": {a: ch.visits
+                            for a, ch in root.children.items()},
+        }
         return best_a
 
     def act(self, env, walls=frozenset()):
