@@ -103,12 +103,35 @@ class MCTSPlayer:
     stream exactly as before, so a fixed seed reproduces the same
     search exactly. `last_search_seconds` records the wall time of
     the most recent search() call, or None before the first search.
+
+    The core search parameters are validated at construction so a
+    recorded search always ran the search it claims: `simulations`
+    and `rollout_steps` must be ints of at least 1 (bools do not
+    count), and the UCT exploration weight `c` must be a finite
+    number of at least 0, with `c=0` keeping pure exploitation. A
+    `leaf_evaluator` must return a finite value on every call;
+    search() raises ValueError on a non-finite result instead of
+    letting it poison the tree values.
     """
 
     def __init__(self, simulations=300, rollout_steps=FIXED_ROLLOUT_STEPS,
                  c=1.0, seed=None, rollout="greedy", leaf_evaluator=None,
                  node_budget=None, deadline_seconds=None,
                  rollout_value_fn=None):
+        if not isinstance(simulations, int) \
+                or isinstance(simulations, bool) or simulations < 1:
+            raise ValueError(
+                f"simulations must be an int >= 1, got {simulations!r}")
+        if not isinstance(rollout_steps, int) \
+                or isinstance(rollout_steps, bool) or rollout_steps < 1:
+            raise ValueError(
+                f"rollout_steps must be an int >= 1, "
+                f"got {rollout_steps!r}")
+        if not isinstance(c, (int, float)) \
+                or isinstance(c, bool) \
+                or not math.isfinite(c) or c < 0:
+            raise ValueError(
+                f"c must be a finite number >= 0, got {c!r}")
         if rollout not in ("greedy", "random", "model"):
             raise ValueError(
                 f"unknown rollout {rollout!r}; expected 'greedy', "
@@ -522,8 +545,13 @@ class MCTSPlayer:
                 value = path_value
             elif self.leaf_evaluator is not None:
                 leaf_evaluations += 1
-                value = path_value + disc * self.leaf_evaluator(
+                leaf_value = self.leaf_evaluator(
                     tuple(body), food, heading, walls, w, h)
+                if not math.isfinite(leaf_value):
+                    raise ValueError(
+                        f"leaf_evaluator returned {leaf_value!r}; "
+                        "predictions must be finite")
+                value = path_value + disc * leaf_value
             else:
                 # A win inside the tree keeps the historical no-food
                 # sentinel, so the rollout below runs exactly as it
