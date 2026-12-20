@@ -522,3 +522,50 @@ def test_stage3_deeparcade_07_bench_document_rejects_tampering():
     tampered["latency_budget"]["seconds"] = 0.5
     with pytest.raises(ValueError):
         validate_document(tampered)
+
+
+# ----------------------------------------------------------------
+# Search-parameter honesty: core budgets and exploration weight
+# ----------------------------------------------------------------
+
+@pytest.mark.parametrize("simulations", [0, -1, True, 2.5])
+def test_mcts_rejects_invalid_simulations(simulations):
+    with pytest.raises(ValueError, match="simulations"):
+        MCTSPlayer(simulations=simulations)
+
+
+@pytest.mark.parametrize("rollout_steps", [0, -5, True, 1.5])
+def test_mcts_rejects_invalid_rollout_steps(rollout_steps):
+    with pytest.raises(ValueError, match="rollout_steps"):
+        MCTSPlayer(rollout_steps=rollout_steps)
+
+
+@pytest.mark.parametrize(
+    "c", [-0.1, float("nan"), float("inf"), True])
+def test_mcts_rejects_invalid_exploration_weight(c):
+    with pytest.raises(ValueError, match=r"\bc\b"):
+        MCTSPlayer(c=c)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_mcts_rejects_nonfinite_leaf_evaluator(value):
+    player = MCTSPlayer(
+        simulations=5, seed=7,
+        leaf_evaluator=lambda *args: value)
+    with pytest.raises(ValueError, match="leaf_evaluator"):
+        player.search(_stage3_deeparcade_07_state())
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"simulations": 1},
+    {"rollout_steps": 1},
+    {"c": 0.0},
+])
+def test_mcts_boundary_parameters_construct_and_act(kwargs):
+    player = MCTSPlayer(seed=7, **kwargs)
+    assert player.act(_stage3_deeparcade_07_state()) in ACTIONS
+
+
+def test_mcts_reference_action_unchanged_by_parameter_validation():
+    player = MCTSPlayer(simulations=50, seed=7)
+    assert player.act(_stage3_deeparcade_07_state()) == STRAIGHT
