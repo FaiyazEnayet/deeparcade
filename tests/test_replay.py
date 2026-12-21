@@ -26,6 +26,7 @@ from narcade.replay import (
     PrioritizedReplayBuffer,
     n_step_return,
 )
+from scripts import train_dqn as train_dqn_module
 from scripts.train_dqn import train_dqn
 
 
@@ -77,27 +78,142 @@ def test_stage3_deeparcade_04_nstep_five_step_known_answer():
 def test_stage3_deeparcade_04_nstep_accumulator_emits_and_flushes():
     acc = NStepAccumulator(n=3, gamma=0.9)
     # Two ordinary steps: nothing complete yet.
-    assert acc.push(("s0", 0, 1.0, "s1", False)) is None
-    assert acc.push(("s1", 1, 2.0, "s2", False)) is None
-    # Third step completes the window: 1 + 0.9*2 + 0.81*3 = 5.23.
-    done = acc.push(("s2", 0, 3.0, "s3", False))
-    assert done is not None
-    s0, a0, value, s_last, done_flag, horizon = done
+    assert acc.push(("s0", 0, 1.0, "s1", False)) == []
+    assert acc.push(("s1", 1, 2.0, "s2", False)) == []
+    # Third step completes the first window: 1 + 0.9*2 + 0.81*3 = 5.23.
+    emitted = acc.push(("s2", 0, 3.0, "s3", False))
+    assert len(emitted) == 1
+    s0, a0, value, s_last, done_flag, horizon = emitted[0]
     assert (s0, a0) == ("s0", 0)
     assert value == pytest.approx(5.23)
     assert s_last == "s3"
     assert done_flag is False
     assert horizon == 3
-    # A terminal step flushes the partial window immediately, truncated.
-    assert acc.push(("s3", 1, 4.0, "s4", False)) is None
+    # The window slides by one step, so the next step emits s1, and
+    # the terminal step then flushes every remaining start (s2, s3
+    # and s4) with horizons truncated at the terminal transition.
+    emitted = acc.push(("s3", 1, 4.0, "s4", False))
+    assert [t[0] for t in emitted] == ["s1"]
+    assert emitted[0][2] == pytest.approx(2.0 + 0.9 * 3.0 + 0.81 * 4.0)
     tail = acc.push(("s4", 0, 5.0, "s5", True))
-    assert tail is not None
-    _, _, value, s_last, done_flag, horizon = tail
-    assert value == pytest.approx(4.0 + 0.9 * 5.0)
-    assert s_last == "s5"
-    assert done_flag is True
-    assert horizon == 2
-    assert acc.flush() is None
+    assert [t[0] for t in tail] == ["s2", "s3", "s4"]
+    assert [t[2] for t in tail] == pytest.approx(
+        [3.0 + 0.9 * 4.0 + 0.81 * 5.0, 4.0 + 0.9 * 5.0, 5.0])
+    assert [t[3] for t in tail] == ["s5", "s5", "s5"]
+    assert [t[4] for t in tail] == [True, True, True]
+    assert [t[5] for t in tail] == [3, 2, 1]
+    assert acc.flush() == []
+
+
+def test_nstep_accumulator_sliding_window_n3_known_answers():
+    acc = NStepAccumulator(n=3, gamma=0.9)
+    rewards = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    emitted = [acc.push((f"s{i}", i % 3, rewards[i], f"s{i + 1}", False))
+               for i in range(6)]
+    # Every starting transition is emitted once its 3-step window
+    # fills: starts s0 through s3 over six steps, one per step once
+    # the window is full.
+    assert [len(batch) for batch in emitted] == [0, 0, 1, 1, 1, 1]
+    flat = [t for batch in emitted for t in batch]
+    assert [t[0] for t in flat] == ["s0", "s1", "s2", "s3"]
+    assert [t[1] for t in flat] == [0, 1, 2, 0]
+    assert [t[2] for t in flat] == pytest.approx([
+        1.0 + 0.9 * 2.0 + 0.81 * 3.0,
+        2.0 + 0.9 * 3.0 + 0.81 * 4.0,
+        3.0 + 0.9 * 4.0 + 0.81 * 5.0,
+        4.0 + 0.9 * 5.0 + 0.81 * 6.0,
+    ])
+    assert [t[3] for t in flat] == ["s3", "s4", "s5", "s6"]
+    assert [t[4] for t in flat] == [False] * 4
+    assert [t[5] for t in flat] == [3] * 4
+
+
+def test_nstep_accumulator_sliding_window_n5_known_answers():
+    acc = NStepAccumulator(n=5, gamma=1.0)
+    emitted = [acc.push((f"s{i}", 0, float(i + 1), f"s{i + 1}", False))
+               for i in range(10)]
+    # Ten steps emit the first six starts, not only s0 and s5.
+    assert [len(batch) for batch in emitted] == [0] * 4 + [1] * 6
+    flat = [t for batch in emitted for t in batch]
+    assert [t[0] for t in flat] == [f"s{i}" for i in range(6)]
+    # gamma 1, rewards 1..10: each return is the sum of its 5 rewards.
+    assert [t[2] for t in flat] == pytest.approx(
+        [15.0, 20.0, 25.0, 30.0, 35.0, 40.0])
+    assert [t[3] for t in flat] == [f"s{i + 5}" for i in range(6)]
+    assert [t[5] for t in flat] == [5] * 6
+
+
+def test_nstep_accumulator_terminal_flush_before_window_fills():
+    acc = NStepAccumulator(n=5, gamma=0.9)
+    assert acc.push(("s0", 0, 1.0, "s1", False)) == []
+    tail = acc.push(("s1", 1, 2.0, "s2", True))
+    # Both remaining starts are emitted, truncated at the terminal
+    # step, so no return reaches past it.
+    assert [t[0] for t in tail] == ["s0", "s1"]
+    assert [t[2] for t in tail] == pytest.approx([1.0 + 0.9 * 2.0, 2.0])
+    assert [t[3] for t in tail] == ["s2", "s2"]
+    assert [t[4] for t in tail] == [True, True]
+    assert [t[5] for t in tail] == [2, 1]
+    assert acc.flush() == []
+    # The next episode starts from an empty window: nothing from the
+    # finished episode leaks into its first window.
+    assert acc.push(("t0", 2, 7.0, "t1", False)) == []
+    tail = acc.push(("t1", 0, 8.0, "t2", True))
+    assert [t[0] for t in tail] == ["t0", "t1"]
+    assert [t[2] for t in tail] == pytest.approx([7.0 + 0.9 * 8.0, 8.0])
+
+
+def test_nstep_accumulator_flush_emits_all_remaining_starts():
+    acc = NStepAccumulator(n=3, gamma=0.9)
+    assert acc.push(("s0", 0, 1.0, "s1", False)) == []
+    assert acc.push(("s1", 1, 2.0, "s2", False)) == []
+    flushed = acc.flush()
+    assert [t[0] for t in flushed] == ["s0", "s1"]
+    assert [t[2] for t in flushed] == pytest.approx([1.0 + 0.9 * 2.0, 2.0])
+    assert [t[3] for t in flushed] == ["s2", "s2"]
+    assert [t[4] for t in flushed] == [False, False]
+    assert [t[5] for t in flushed] == [2, 1]
+    assert acc.flush() == []
+
+
+def test_nstep_accumulator_n1_emits_each_step_unchanged():
+    acc = NStepAccumulator(n=1, gamma=0.95)
+    steps = [
+        ("s0", 0, 1.5, "s1", False),
+        ("s1", 1, -2.0, "s2", True),
+        ("t0", 2, 0.25, "t1", False),
+    ]
+    for state, action, reward, next_state, done in steps:
+        # The 1-step path emits exactly the transition it was given,
+        # with horizon 1, on the step it arrives.
+        assert acc.push((state, action, reward, next_state, done)) == [
+            (state, action, reward, next_state, done, 1)]
+    assert acc.flush() == []
+
+
+def test_trainer_stores_every_sliding_nstep_transition(monkeypatch):
+    stored = []
+    original_store = train_dqn_module._store_transition
+
+    def counting_store(buffer, transition, replay_kind, replay_max):
+        stored.append(transition)
+        return original_store(buffer, transition, replay_kind, replay_max)
+
+    monkeypatch.setattr(
+        train_dqn_module, "_store_transition", counting_store)
+    steps = 600
+    _, _, _, meta = train_dqn(
+        steps=steps, seed=123, verbose=False, n_step=3)
+    assert meta["steps"] == steps
+    assert meta["episodes"] > 0
+    # Every environment step starts a transition that reaches the
+    # buffer, apart from at most the last n - 1 starts still waiting
+    # for their window when training stops mid-episode.
+    assert steps - 2 <= len(stored) <= steps
+    assert all(1 <= t[5] <= 3 for t in stored)
+    # Terminal truncations are stored as terminal, so the trainer
+    # adds no bootstrap past them.
+    assert any(t[4] and t[5] < 3 for t in stored)
 
 
 def test_stage3_deeparcade_04_priorities_follow_td_error_only():

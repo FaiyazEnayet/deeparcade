@@ -9,9 +9,10 @@ Two components, kept separate so each can be measured alone:
   by the largest weight, correct the bias the non-uniform sampling
   introduces. Priorities depend only on a transition and its TD error.
 - n-step returns: the target for a transition sums the next n rewards,
-  discounted, and bootstraps from the state n steps ahead. A terminal
-  transition truncates the sum: rewards past it never count and no
-  bootstrap is added past it.
+  discounted, and bootstraps from the state n steps ahead. The window
+  slides by one step, so every starting transition is emitted once
+  its window fills. A terminal transition truncates the sum: rewards
+  past it never count and no bootstrap is added past it.
 """
 
 from __future__ import annotations
@@ -52,11 +53,16 @@ class NStepAccumulator:
     """Collects 1-step transitions and emits n-step transitions.
 
     push() takes (state, action, reward, next_state, done) and returns
-    a completed n-step transition (state, action, return, next_state,
-    done, horizon), or None while the window is still filling. A
-    terminal step completes the window at once, truncated. flush()
-    emits the partial window left at an episode boundary, or None
-    when nothing is pending.
+    a list of completed n-step transitions (state, action, return,
+    next_state, done, horizon). The window slides by one step: once
+    it holds n transitions, each push emits the oldest start and
+    keeps the rest, so every starting transition reaches the caller.
+    A terminal step flushes every remaining start at once, each with
+    its horizon truncated at the terminal transition and done set, so
+    no return or bootstrap reaches past it. flush() emits every
+    start still pending, oldest first, or an empty list when nothing
+    is pending. With n = 1 each push emits exactly the transition it
+    was given, with horizon 1.
     """
 
     def __init__(self, n, gamma):
@@ -68,19 +74,21 @@ class NStepAccumulator:
 
     def push(self, transition):
         self._window.append(transition)
-        state, action, _, _, done = transition
-        if len(self._window) >= self.n or done:
-            return self._emit()
-        return None
+        if transition[4]:
+            return self.flush()
+        if len(self._window) < self.n:
+            return []
+        emitted = self._transition_from(list(self._window))
+        self._window.popleft()
+        return [emitted]
 
     def flush(self):
-        if not self._window:
-            return None
-        return self._emit()
-
-    def _emit(self):
         window = list(self._window)
         self._window.clear()
+        return [self._transition_from(window[i:])
+                for i in range(len(window))]
+
+    def _transition_from(self, window):
         rewards = [t[2] for t in window]
         dones = [t[4] for t in window]
         value, horizon, _ = n_step_return(

@@ -6,9 +6,10 @@ Weights are exported to JSON so the exact trained network runs in the browser.
 
 Replay options (R-04): --replay prioritized switches the buffer to
 proportional prioritized replay with importance-weight correction
-(src/narcade/replay.py); --n-step 3 or 5 switches the target to n-step
-returns with terminal truncation. The defaults keep the original
-uniform 1-step training.
+(src/narcade/replay.py); --n-step 3 or 5 switches the target to
+sliding-window n-step returns, storing every starting transition
+with terminal truncation at episode ends. The defaults keep the
+original uniform 1-step training.
 
 Exploration and curriculum options (R-05): --epsilon-schedule selects
 the exploration decay (linear is the original schedule; exponential,
@@ -272,8 +273,7 @@ def train_dqn(steps=200000, seed=7, verbose=True, shaping="dense",
             with torch.no_grad():
                 a = int(policy_net(torch.from_numpy(s).unsqueeze(0)).argmax(1).item())
         s2_list, r, done, info = env_step(env, a)
-        completed = nstep.push((s, a, r, s2_list, done))
-        if completed is not None:
+        for completed in nstep.push((s, a, r, s2_list, done)):
             _store_transition(buffer, completed, replay, replay_max)
         s = s2_list
         ep_reward += r
