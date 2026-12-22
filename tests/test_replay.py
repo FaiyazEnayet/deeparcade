@@ -409,3 +409,49 @@ def test_stage3_deeparcade_04_trainer_multiple_seeds():
             replay="uniform", n_step=1)
         assert meta["steps"] == 3000
         assert meta["episodes"] > 0
+
+
+@pytest.mark.parametrize("indices,td_errors", [
+    ([2], [1.0]),                    # past the stored count: empty slot
+    ([-1], [1.0]),                   # negative: wraps to an empty slot
+    ([0.0], [1.0]),                  # float index, even integral
+    ([True], [1.0]),                 # bool is not an index
+    ([0, 1], [1.0]),                 # mismatched lengths
+    ([0], [float("nan")]),           # NaN TD error poisons the tree
+    ([0], [float("inf")]),           # infinite TD error likewise
+    ([0, 5], [3.0, 1.0]),            # one bad index refuses the batch
+])
+def test_priority_update_refuses_invalid_updates_atomically(
+        indices, td_errors):
+    # Capacity exceeds the stored count, so an out-of-range index
+    # names a real but empty ring slot: before this guard it took
+    # priority there and sampling returned phantom None transitions.
+    buf = PrioritizedReplayBuffer(capacity=4, alpha=1.0, epsilon=0.0)
+    for i in range(2):
+        buf.add((f"s{i}", 0, 0.0, f"s{i+1}", False))
+    before_priorities = buf.priorities.copy()
+    before_total = buf.total_scaled_priority()
+    with pytest.raises(ValueError):
+        buf.update_priorities(indices, td_errors)
+    # Nothing mutated, not even the valid prefix of a mixed batch.
+    assert buf.priorities == pytest.approx(before_priorities)
+    assert buf.total_scaled_priority() == pytest.approx(before_total)
+    # Sampling still returns only stored transitions, finite weights.
+    idx, transitions, weights = buf.sample(
+        32, rng=np.random.default_rng(0))
+    assert set(idx.tolist()) <= {0, 1}
+    assert all(t is not None for t in transitions)
+    assert np.all(np.isfinite(weights))
+
+
+def test_priority_update_accepts_numpy_integer_indices():
+    # The trainer passes the index array sample() returned, so NumPy
+    # integer arrays (and an empty update) stay valid.
+    buf = PrioritizedReplayBuffer(capacity=4, alpha=1.0, epsilon=0.0)
+    for i in range(2):
+        buf.add((f"s{i}", 0, 0.0, f"s{i+1}", False))
+    buf.update_priorities(np.array([0, 1], dtype=np.int64),
+                          np.array([2.0, 0.5]))
+    assert buf.priorities == pytest.approx([2.0, 0.5])
+    buf.update_priorities([], [])
+    assert buf.priorities == pytest.approx([2.0, 0.5])
