@@ -249,12 +249,48 @@ class PrioritizedReplayBuffer:
 
         indices are positions into the oldest-first ordering. Only
         the named slots change; every other priority is untouched.
+
+        The whole update is validated before anything mutates, so a
+        refused update leaves the buffer exactly as it was. Indices
+        must be integers naming stored transitions: an index past
+        the stored count would otherwise write priority into an
+        empty ring slot, and sampling would then hand back phantom
+        None transitions with plausible-looking weights. TD errors
+        must be finite: a NaN priority poisons the sum-tree total
+        and collapses every draw onto one slot with NaN weights,
+        silently turning a diverged training step into garbage
+        batches instead of a visible failure.
         """
-        indices = np.asarray(indices, dtype=int)
+        raw_indices = np.asarray(indices)
         td_errors = np.asarray(td_errors, dtype=np.float64)
+        if raw_indices.ndim != 1 or td_errors.ndim != 1 \
+                or len(raw_indices) != len(td_errors):
+            raise ValueError(
+                "indices and td_errors must be parallel 1-D sequences, "
+                f"got shapes {raw_indices.shape} and {td_errors.shape}")
+        if len(raw_indices) == 0:
+            return
+        if not np.issubdtype(raw_indices.dtype, np.integer):
+            raise ValueError(
+                f"indices must be integers, got dtype "
+                f"{raw_indices.dtype}")
+        indices = raw_indices.astype(int)
+        if indices.min() < 0 or indices.max() >= self._size:
+            raise ValueError(
+                f"indices must name stored transitions in "
+                f"[0, {self._size}), got {indices.tolist()}")
+        if not np.all(np.isfinite(td_errors)):
+            raise ValueError(
+                f"td_errors must be finite, got {td_errors.tolist()}")
+        new_priorities = np.abs(td_errors) + self.epsilon
+        if not np.all(np.isfinite(new_priorities)) \
+                or np.any(new_priorities < 0.0):
+            raise ValueError(
+                f"priorities must be finite and non-negative, got "
+                f"{new_priorities.tolist()} from epsilon "
+                f"{self.epsilon!r}")
         slots = np.array([self._index_to_slot(i) for i in indices],
                          dtype=int)
-        new_priorities = np.abs(td_errors) + self.epsilon
         self._priorities[slots] = new_priorities
         for slot, priority in zip(slots, new_priorities):
             self._set_leaf(int(slot), float(priority) ** self.alpha)
