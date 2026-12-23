@@ -42,6 +42,10 @@ int MctsPlayer::act(SnakeEnv& env) {
     // search is never called again.
     state.food = env.food().value_or(Cell{-1, -1});
     state.heading = env.heading();
+    // Python search reads env.steps / env.max_steps and stops
+    // valuing food past the step limit; carry both across.
+    state.steps = env.steps();
+    state.max_steps = env.max_steps();
     return player_.search(state, MctsWalls{});
 }
 

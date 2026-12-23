@@ -156,6 +156,8 @@ int main(int argc, char** argv) {
             state.body.assign(env.body().begin(), env.body().end());
             state.food = env.food().value_or(narcade::Cell{-1, -1});
             state.heading = env.heading();
+            state.steps = env.steps();
+            state.max_steps = env.max_steps();
             return grandmaster.act(state, narcade::MctsWalls{});
         };
 

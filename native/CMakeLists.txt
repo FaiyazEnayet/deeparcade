@@ -91,6 +91,14 @@ add_test(NAME mcts_wall
                  ${CMAKE_CURRENT_SOURCE_DIR}/golden/mcts_wall_cases.txt
                  400 900)
 
+# Step-limit parity: native search must stop valuing food past the
+# episode limit exactly as Python does, credit an eat on the timeout
+# step, and refuse a finished episode. Known answers are Python's.
+add_executable(mcts_timeout_test tests/mcts_timeout_test.cpp)
+target_link_libraries(mcts_timeout_test PRIVATE narcade_mcts)
+target_compile_options(mcts_timeout_test PRIVATE -Wall -Wextra)
+add_test(NAME mcts_timeout COMMAND mcts_timeout_test)
+
 find_program(NARCADE_PYTHON3 NAMES python3)
 if(NARCADE_PYTHON3)
   # Live-reference guard: regenerating the goldens from the current
