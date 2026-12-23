@@ -401,3 +401,20 @@ target_link_libraries(value_oracle_unit_test PRIVATE narcade_value_oracle)
 target_compile_options(value_oracle_unit_test PRIVATE -Wall -Wextra)
 
 add_test(NAME value_oracle_unit COMMAND value_oracle_unit_test)
+
+# --- Native cause-specific failure labels ----------------------------
+# C++20 port of src/narcade/risk_labels.py minus record_episode:
+# escape volume, trace validation, cause labeling, summaries, risk
+# features and the auxiliary terminal-risk head. Diagnostic only;
+# no policy reads it. Parity is gated on frozen Python-reference
+# values in the unit test; no Python needed at test time.
+add_library(narcade_risk_labels src/risk_labels.cpp)
+target_include_directories(narcade_risk_labels PUBLIC include)
+target_link_libraries(narcade_risk_labels PUBLIC narcade_snake)
+target_compile_options(narcade_risk_labels PRIVATE -Wall -Wextra)
+
+add_executable(risk_labels_unit_test tests/risk_labels_unit_test.cpp)
+target_link_libraries(risk_labels_unit_test PRIVATE narcade_risk_labels)
+target_compile_options(risk_labels_unit_test PRIVATE -Wall -Wextra)
+
+add_test(NAME risk_labels_unit COMMAND risk_labels_unit_test)

@@ -26,6 +26,10 @@ struct Cell {
     bool operator==(const Cell& other) const {
         return r == other.r && c == other.c;
     }
+    // Lexicographic order, for ordered containers keyed by cells.
+    bool operator<(const Cell& other) const {
+        return r != other.r ? r < other.r : c < other.c;
+    }
 };
 
 // Relative actions (snake.py: STRAIGHT, LEFT, RIGHT = 0, 1, 2).

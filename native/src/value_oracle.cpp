@@ -12,11 +12,6 @@
 
 namespace narcade {
 
-// Lexicographic order for the memo key (Cell itself only defines ==).
-bool operator<(Cell a, Cell b) {
-    return a.r != b.r ? a.r < b.r : a.c < b.c;
-}
-
 namespace {
 
 // snake.py DIRS, indexed by heading (0=up, 1=right, 2=down, 3=left).
