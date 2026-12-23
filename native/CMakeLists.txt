@@ -383,3 +383,21 @@ if(Python3_FOUND AND NARCADE_DQN_TORCH_RC EQUAL 0)
                    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/native_cnn_check.py
                    --runner $<TARGET_FILE:cnn_diff_runner> --states 1500)
 endif()
+
+# --- Native exact value oracle ---------------------------------------
+# C++20 port of the oracle half of src/narcade/value_search.py:
+# SearchState validation, fixture states, exact discounted-return
+# recursion over the food-respawn chance node, clip_value and
+# discounted returns. The study contract, manifests and value-guided
+# players stay in Python. Parity is gated on frozen Python-reference
+# values in the unit test; no Python needed at test time.
+add_library(narcade_value_oracle src/value_oracle.cpp)
+target_include_directories(narcade_value_oracle PUBLIC include)
+target_link_libraries(narcade_value_oracle PUBLIC narcade_snake)
+target_compile_options(narcade_value_oracle PRIVATE -Wall -Wextra)
+
+add_executable(value_oracle_unit_test tests/value_oracle_unit_test.cpp)
+target_link_libraries(value_oracle_unit_test PRIVATE narcade_value_oracle)
+target_compile_options(value_oracle_unit_test PRIVATE -Wall -Wextra)
+
+add_test(NAME value_oracle_unit COMMAND value_oracle_unit_test)
