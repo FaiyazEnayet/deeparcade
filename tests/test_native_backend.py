@@ -174,3 +174,29 @@ def test_native_mcts_actions_match_python(monkeypatch):
             compared += 1
             env.step(greedy.act(env))
     assert compared >= 50
+
+
+@requires_native
+def test_native_mcts_matches_python_near_step_limit(monkeypatch):
+    """Native search must model the episode step limit like Python.
+
+    With two steps left and the food six cells away, Python values
+    every root child at exactly 0 (the food is unreachable in time);
+    the native snapshot used to drop steps/max_steps, so the native
+    player searched a longer episode than the one being played and
+    disagreed with Python on 26 of 40 seeded searches of this state.
+    """
+    from collections import deque
+
+    monkeypatch.setenv("NARCADE_NATIVE", "1")
+    for seed in range(10):
+        env = PythonSnakeEnv(12, 12, seed=0, max_steps=100)
+        env.body = deque([(6, 1), (6, 2), (6, 3), (6, 4), (6, 5)])
+        env.heading = 1
+        env.food = (6, 11)
+        env.steps = 98
+        env.done = False
+        expected = PythonMCTSPlayer(simulations=80, seed=seed).search(env)
+        assert native.MCTSPlayer(80, 100, 1.0, seed).search(env) == expected
+        adapter = optional_backend.MCTSPlayer(simulations=80, seed=seed)
+        assert adapter.search(env) == expected

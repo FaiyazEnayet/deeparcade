@@ -31,15 +31,25 @@ inline std::int64_t mcts_cell_key(int r, int c) {
 }
 
 // Lightweight search state: the pieces of the env that
-// MCTSPlayer.search reads (width, height, body tuple, food, heading).
-// `body` is tail-first, head-last, like tuple(env.body) in Python.
-// `food` may be (-1, -1) inside search after a full-board eat.
+// MCTSPlayer.search reads (width, height, body tuple, food, heading,
+// steps, max_steps). `body` is tail-first, head-last, like
+// tuple(env.body) in Python. `food` is (-1, -1) only as the no-food
+// sentinel: a root state carrying it is a finished (won) episode and
+// search refuses it, exactly as Python refuses env.food is None.
+// `steps` counts the steps already taken in the episode and
+// `max_steps` is the episode step limit, so the search stops valuing
+// food it can no longer reach before the limit, mirroring Python.
+// max_steps < 0 means no time limit; that is the default for states
+// constructed without an env (benchmark and corpus states), whose
+// recorded searches ran with the limit far beyond the horizon.
 struct MctsState {
     int width = 0;
     int height = 0;
     std::vector<Cell> body;
     Cell food{-1, -1};
     int heading = 1;
+    std::int64_t steps = 0;
+    std::int64_t max_steps = -1;
 };
 
 // One root child in insertion order (Python dict order).
@@ -75,20 +85,31 @@ public:
                                        const MctsWalls& walls);
 
 private:
+    // Mirrors the outcome strings of Python _step_state: None for a
+    // live step, "death", "win", and "timeout" when the step reaches
+    // max_steps (death first, then win, then timeout, as in Python).
+    enum class Outcome { kLive, kDeath, kWin, kTimeout };
+
     struct StepStateResult {
         std::vector<Cell> body;
         Cell food;
         int heading = 1;
         bool ate = false;
         bool dead = false;
+        Outcome outcome = Outcome::kLive;
     };
 
+    // steps counts the steps already taken, so this call performs
+    // step steps + 1; max_steps < 0 means no time limit.
     StepStateResult step_state(const std::vector<Cell>& body, Cell food,
                                int heading, const MctsWalls& walls,
-                               int w, int h, int action);
+                               int w, int h, int action,
+                               std::int64_t steps,
+                               std::int64_t max_steps);
     double rollout(std::vector<Cell> body, Cell food, int heading,
                    const MctsWalls& walls, int w, int h, double disc0,
-                   double gamma);
+                   double gamma, std::int64_t steps,
+                   std::int64_t max_steps);
 
     int simulations_;
     int rollout_steps_;

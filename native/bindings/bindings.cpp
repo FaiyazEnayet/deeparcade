@@ -12,10 +12,12 @@
 //  1. narcade::MCTSPlayer::search takes a lightweight MctsState snapshot,
 //     not a SnakeEnv. The binding snapshots any env-like object (the
 //     Python SnakeEnv, this module's SnakeEnv, or the optional_backend
-//     wrapper) by reading its width/height/body/food/heading attributes,
-//     exactly the attributes narcade.mcts.MCTSPlayer.search reads.
-//     A food of None (terminal full board) maps to the (-1, -1) sentinel
-//     the C++ search uses internally.
+//     wrapper) by reading its width/height/body/food/heading/steps/
+//     max_steps attributes, exactly the attributes
+//     narcade.mcts.MCTSPlayer.search reads, so the native search stops
+//     valuing food past the episode step limit just as Python does.
+//     A finished episode (done, or food None on a terminal full board)
+//     is refused with RuntimeError, matching Python search.
 //  2. The C++ classes require an explicit integer seed; CPython's
 //     seed=None (OS entropy) has no native counterpart. The bindings
 //     default the seed to 0; callers wanting Python's unseeded behavior
@@ -92,6 +94,14 @@ Cell parse_cell(const py::handle& item) {
 
 // Snapshot the attributes MCTSPlayer.search reads into an MctsState.
 MctsState snapshot_state(const py::object& env) {
+    // Python search refuses a finished episode before searching;
+    // the core refuses the won-board sentinel and the timeout
+    // ending, and this check covers a death ending, whose food and
+    // step count alone do not mark it finished.
+    if (py::hasattr(env, "done") && py::cast<bool>(env.attr("done"))) {
+        throw std::runtime_error(
+            "search() called on finished episode; call reset() first");
+    }
     MctsState state;
     state.width = py::cast<int>(env.attr("width"));
     state.height = py::cast<int>(env.attr("height"));
@@ -101,6 +111,12 @@ MctsState snapshot_state(const py::object& env) {
     }
     const py::object food = env.attr("food");
     state.food = food.is_none() ? Cell{-1, -1} : parse_cell(food);
+    if (py::hasattr(env, "steps")) {
+        state.steps = py::cast<std::int64_t>(env.attr("steps"));
+    }
+    if (py::hasattr(env, "max_steps")) {
+        state.max_steps = py::cast<std::int64_t>(env.attr("max_steps"));
+    }
     return state;
 }
 

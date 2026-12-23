@@ -130,6 +130,8 @@ narcade::MctsState env_state(const narcade::SnakeEnv& env) {
     // (it would index None), so map it to the (-1,-1) sentinel.
     state.food = env.food().value_or(narcade::Cell{-1, -1});
     state.heading = env.heading();
+    state.steps = env.steps();
+    state.max_steps = env.max_steps();
     return state;
 }
 

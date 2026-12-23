@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 namespace narcade {
@@ -101,10 +102,17 @@ MCTSPlayer::MCTSPlayer(int simulations, int rollout_steps, double c,
       c_(c),
       rng_(seed) {}
 
-// _step_state (mcts.py lines 84-102).
+// _step_state (mcts.py): death is checked before the win and the
+// timeout, and the win before the timeout, in Python's order. The
+// timeout is modeled from the environment step count: this call
+// performs step steps + 1 and reports kTimeout when that reaches
+// max_steps, so the search never values food past the time left.
+// Food eaten on the timeout step itself still counts (ate is set),
+// exactly as the engine pays it.
 MCTSPlayer::StepStateResult MCTSPlayer::step_state(
     const std::vector<Cell>& body, Cell food, int heading,
-    const MctsWalls& walls, int w, int h, int action) {
+    const MctsWalls& walls, int w, int h, int action,
+    std::int64_t steps, std::int64_t max_steps) {
     heading = rel_heading(heading, action);
     const int hr = body.back().r;
     const int hc = body.back().c;
@@ -116,9 +124,9 @@ MCTSPlayer::StepStateResult MCTSPlayer::step_state(
         occ.erase(mcts_cell_key(body.front().r, body.front().c));
     }
     if (blocked(occ, walls, w, h, nr, nc)) {
-        // Python returns (body, food, heading, False, True): the new
-        // heading is kept, body and food are the originals.
-        return {body, food, heading, false, true};
+        // Python returns the original body and food with the new
+        // heading kept and outcome "death".
+        return {body, food, heading, false, true, Outcome::kDeath};
     }
     std::vector<Cell> new_body = body;
     new_body.push_back(Cell{nr, nc});
@@ -134,21 +142,31 @@ MCTSPlayer::StepStateResult MCTSPlayer::step_state(
                 }
             }
         }
-        new_food = free_cells.empty()
-                       ? Cell{-1, -1}
-                       : free_cells[rng_.choice_index(free_cells.size())];
+        if (free_cells.empty()) {
+            // Board completely filled: win, reported with the
+            // historical (-1, -1) sentinel as in Python.
+            return {new_body, Cell{-1, -1}, heading, true, false,
+                    Outcome::kWin};
+        }
+        new_food = free_cells[rng_.choice_index(free_cells.size())];
     } else {
         new_body.erase(new_body.begin());
     }
-    return {new_body, new_food, heading, ate, false};
+    if (max_steps >= 0 && steps + 1 >= max_steps) {
+        return {new_body, new_food, heading, ate, false,
+                Outcome::kTimeout};
+    }
+    return {new_body, new_food, heading, ate, false, Outcome::kLive};
 }
 
-// _rollout (mcts.py lines 104-129), with _greedy_rollout_action
-// (lines 53-82) inlined at its single call site.
+// _rollout (mcts.py), with _greedy_rollout_action inlined at its
+// single call site. The rollout stops at the step limit, mirroring
+// the engine timeout, so it never values food past the time left;
+// food eaten on the timeout step itself still counts.
 double MCTSPlayer::rollout(std::vector<Cell> body, Cell food, int heading,
                            const MctsWalls& walls, int w, int h,
-                           double disc0, double gamma) {
-    // _rollout (mcts.py lines 104-129).
+                           double disc0, double gamma,
+                           std::int64_t steps, std::int64_t max_steps) {
     double disc = disc0;
     double value = 0.0;
     for (int i = 0; i < rollout_steps_; ++i) {
@@ -165,7 +183,13 @@ double MCTSPlayer::rollout(std::vector<Cell> body, Cell food, int heading,
             const int nr = hr + kDirs[hh][0];
             const int nc = hc + kDirs[hh][1];
             std::unordered_set<std::int64_t> occ = body_set;
-            occ.erase(mcts_cell_key(body.front().r, body.front().c));
+            // The tail vacates only when this move does not eat; a
+            // move onto the tail cell that eats is lethal, so the
+            // tail stays occupied exactly when the target cell holds
+            // the food (Python _greedy_rollout_action).
+            if (nr != food.r || nc != food.c) {
+                occ.erase(mcts_cell_key(body.front().r, body.front().c));
+            }
             if (blocked(occ, walls, w, h, nr, nc)) {
                 continue;
             }
@@ -186,16 +210,20 @@ double MCTSPlayer::rollout(std::vector<Cell> body, Cell food, int heading,
             break;
         }
         // --- _step_state with the chosen action ---
-        const StepStateResult res =
-            step_state(body, food, heading, walls, w, h, (*mv)[0]);
+        const StepStateResult res = step_state(
+            body, food, heading, walls, w, h, (*mv)[0], steps, max_steps);
         body = res.body;
         food = res.food;
         heading = res.heading;
+        ++steps;
         if (res.dead) {
             break;
         }
         if (res.ate) {
             value += disc;
+        }
+        if (res.outcome == Outcome::kTimeout) {
+            break;
         }
         disc *= gamma;
     }
@@ -204,7 +232,15 @@ double MCTSPlayer::rollout(std::vector<Cell> body, Cell food, int heading,
 
 MctsSearchResult MCTSPlayer::search_with_stats(const MctsState& state,
                                                const MctsWalls& walls) {
-    // search (mcts.py lines 156-207).
+    // search (mcts.py). The search is refused on a finished episode,
+    // matching Python, which raises when env.done or env.food is
+    // None: the (-1, -1) root food is the won-board sentinel, and a
+    // step count at the limit is the timeout ending.
+    if ((state.food.r == -1 && state.food.c == -1) ||
+        (state.max_steps >= 0 && state.steps >= state.max_steps)) {
+        throw std::runtime_error(
+            "search() called on finished episode; call reset() first");
+    }
     const int w = state.width;
     const int h = state.height;
     const std::vector<Cell> root_body = state.body;
@@ -215,30 +251,38 @@ MctsSearchResult MCTSPlayer::search_with_stats(const MctsState& state,
     constexpr double gamma = 0.95;
     for (int sim = 0; sim < simulations_; ++sim) {
         // --- selection ---
+        // Every simulation replays from the root state, so the step
+        // count restarts at the environment step count.
+        std::int64_t steps = state.steps;
         Node* node = &root;
         std::vector<Cell> body = root_body;
         Cell food = root_food;
         int heading = root_heading;
         bool dead = false;
+        Outcome outcome = Outcome::kLive;
         double path_value = 0.0;
         double disc = 1.0;
         while (!node->child_order.empty() && node->untried.empty() &&
-               !dead) {
+               !dead && outcome != Outcome::kTimeout) {
             const int a = uct(*node, c_);
             node = node->children[a].get();
-            const StepStateResult res =
-                step_state(body, food, heading, walls, w, h, a);
+            const StepStateResult res = step_state(
+                body, food, heading, walls, w, h, a, steps,
+                state.max_steps);
             body = res.body;
             food = res.food;
             heading = res.heading;
             dead = res.dead;
+            outcome = res.outcome;
+            ++steps;
             if (res.ate) {
                 path_value += disc;
             }
             disc *= gamma;
         }
         // --- expansion ---
-        if (!dead && !node->untried.empty()) {
+        if (!dead && outcome != Outcome::kTimeout &&
+            !node->untried.empty()) {
             const std::uint64_t idx =
                 rng_.randrange(node->untried.size());
             const int a = node->untried[static_cast<std::size_t>(idx)];
@@ -249,12 +293,15 @@ MctsSearchResult MCTSPlayer::search_with_stats(const MctsState& state,
             node->children[a] = std::move(child);
             node->child_order.push_back(a);
             node = child_ptr;
-            const StepStateResult res =
-                step_state(body, food, heading, walls, w, h, a);
+            const StepStateResult res = step_state(
+                body, food, heading, walls, w, h, a, steps,
+                state.max_steps);
             body = res.body;
             food = res.food;
             heading = res.heading;
             dead = res.dead;
+            outcome = res.outcome;
+            ++steps;
             if (res.ate) {
                 path_value += disc;
             }
@@ -262,11 +309,15 @@ MctsSearchResult MCTSPlayer::search_with_stats(const MctsState& state,
         }
         // --- simulation ---
         double value = 0.0;
-        if (dead) {
+        if (dead || outcome == Outcome::kTimeout) {
             value = path_value;
         } else {
+            // A win inside the tree keeps the historical no-food
+            // sentinel, so the rollout runs exactly as it always has
+            // (it can score nothing further on a full board).
             value = path_value +
-                    rollout(body, food, heading, walls, w, h, disc, gamma);
+                    rollout(body, food, heading, walls, w, h, disc, gamma,
+                            steps, state.max_steps);
         }
         // --- backprop ---
         for (Node* n = node; n != nullptr; n = n->parent) {
