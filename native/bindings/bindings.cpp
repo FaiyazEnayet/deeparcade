@@ -42,6 +42,7 @@
 
 #include "narcade/replay.hpp"
 #include "narcade/mcts.hpp"
+#include "narcade/experiment_seeds.hpp"
 #include "narcade/policies.hpp"
 #include "narcade/qlearn.hpp"
 #include "narcade/rng.hpp"
@@ -267,6 +268,34 @@ PYBIND11_MODULE(narcade_native, m) {
         .def_property_readonly("alpha", &QLearningAgent::alpha)
         .def_property_readonly("gamma", &QLearningAgent::gamma)
         .def_property_readonly("epsilon", &QLearningAgent::epsilon);
+
+    // Split registry and episode keys (narcade.experiment_seeds
+    // port): derived keys are identical to the Python registry, so
+    // native and Python runners address the same episodes.
+    m.def("derive_key", &derive_key, py::arg("namespace"),
+          py::arg("index"), py::arg("domain"));
+    m.def("episode_keys",
+          [](const std::string& split_namespace, std::int64_t start,
+             std::int64_t count) {
+              py::list out;
+              for (const EpisodeKey& key :
+                   episode_keys(split_namespace, start, count)) {
+                  out.append(py::make_tuple(key.split_namespace,
+                                            key.index, key.env_key,
+                                            key.policy_key));
+              }
+              return out;
+          },
+          py::arg("namespace"), py::arg("start"), py::arg("count"));
+    m.def("check_split_use", &check_split_use, py::arg("namespace"),
+          py::arg("purpose"));
+    m.def("check_split_allocation", &check_split_allocation,
+          py::arg("namespace"), py::arg("start"), py::arg("count"),
+          py::arg("study"));
+    m.def("legacy_training_seed_range", &legacy_training_seed_range,
+          py::arg("seed") = 7, py::arg("episodes") = 30000);
+    m.def("legacy_eval_seed_range", &legacy_eval_seed_range,
+          py::arg("n") = 500);
 
     py::class_<RandomPolicy>(m, "RandomPolicy")
         .def(py::init<std::int64_t>(), py::arg("seed") = 0)
