@@ -3,17 +3,21 @@
 // reference in src/narcade/transforms.py.
 //
 // Every expected body, heading, food cell, summary component and
-// tensor count below was produced by the Python reference for three
-// states: a 12x12 mid-board snake, a rectangular 8x6 board with no
-// food (filled-board shape), and a length-1 snake on a 12x10 board.
+// tensor cell below was produced by the Python reference: all eight
+// dihedral transforms on a 12x12 mid-board snake, on a rectangular
+// 8x6 board with no food, and on a filled 3x2 board (every cell
+// occupied, no food), plus a length-1 snake on a 12x10 board.
 // Summary components are float32 in Python, so they are compared
-// exactly after the same float32 rounding.
+// exactly after the same float32 rounding, and the egocentric
+// tensor is compared cell for cell, not only by channel sums.
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "narcade/transforms.hpp"
@@ -49,6 +53,12 @@ GeometricState square_state() {
 GeometricState rect_state() {
     return GeometricState({{0, 0}, {1, 0}, {2, 0}, {2, 1}}, 2,
                           std::nullopt, 8, 6);
+}
+GeometricState filled_state() {
+    // Every cell of a 3x2 board occupied, so food is nullopt.
+    return GeometricState(
+        {{0, 0}, {0, 1}, {0, 2}, {1, 0}, {1, 1}, {1, 2}}, 1,
+        std::nullopt, 3, 2);
 }
 GeometricState single_state() {
     return GeometricState({{3, 3}}, 0, Cell{3, 10}, 12, 10);
@@ -86,12 +96,31 @@ float plane_sum(const std::vector<float>& tensor, int plane,
     return total;
 }
 
+// The set of 1.0 cells in one plane, compared exactly: a channel
+// sum alone would pass with the right count in the wrong cells.
+void check_plane_cells(const std::vector<float>& tensor, int plane,
+                       int rows, int cols,
+                       const std::vector<std::pair<int, int>>& want,
+                       const std::string& what) {
+    std::vector<std::pair<int, int>> got;
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            if (tensor[static_cast<std::size_t>(
+                    (plane * rows + r) * cols + c)] == 1.0f) {
+                got.emplace_back(r, c);
+            }
+        }
+    }
+    check(got == want, what);
+}
+
 }  // namespace
 
 int main() {
     const GeometricState square = square_state();
     const GeometricState rect = rect_state();
     const GeometricState single = single_state();
+    const GeometricState filled = filled_state();
 
     // All eight dihedral transforms of the square state (Python).
     check_transform(square, 0, false, square, "square identity");
@@ -144,6 +173,68 @@ int main() {
                     GeometricState({{7, 5}, {7, 4}, {7, 3}, {6, 3}},
                                    3, std::nullopt, 6, 8),
                     "rect rotate 3 reflect");
+    check_transform(rect, 0, false, rect, "rect identity");
+    check_transform(rect, 2, false,
+                    GeometricState({{5, 7}, {4, 7}, {3, 7}, {3, 6}},
+                                   0, std::nullopt, 8, 6),
+                    "rect rotate 2");
+    check_transform(rect, 3, false,
+                    GeometricState({{7, 0}, {7, 1}, {7, 2}, {6, 2}},
+                                   1, std::nullopt, 6, 8),
+                    "rect rotate 3");
+    check_transform(rect, 0, true,
+                    GeometricState({{0, 7}, {1, 7}, {2, 7}, {2, 6}},
+                                   2, std::nullopt, 8, 6),
+                    "rect reflect");
+    check_transform(rect, 2, true,
+                    GeometricState({{5, 0}, {4, 0}, {3, 0}, {3, 1}},
+                                   0, std::nullopt, 8, 6),
+                    "rect rotate 2 reflect");
+
+    // Filled 3x2 board: all eight dihedral transforms (Python).
+    check_transform(filled, 0, false, filled, "filled identity");
+    check_transform(
+        filled, 1, false,
+        GeometricState({{0, 1}, {1, 1}, {2, 1}, {0, 0}, {1, 0},
+                        {2, 0}},
+                       2, std::nullopt, 2, 3),
+        "filled rotate 1");
+    check_transform(
+        filled, 2, false,
+        GeometricState({{1, 2}, {1, 1}, {1, 0}, {0, 2}, {0, 1},
+                        {0, 0}},
+                       3, std::nullopt, 3, 2),
+        "filled rotate 2");
+    check_transform(
+        filled, 3, false,
+        GeometricState({{2, 0}, {1, 0}, {0, 0}, {2, 1}, {1, 1},
+                        {0, 1}},
+                       0, std::nullopt, 2, 3),
+        "filled rotate 3");
+    check_transform(
+        filled, 0, true,
+        GeometricState({{0, 2}, {0, 1}, {0, 0}, {1, 2}, {1, 1},
+                        {1, 0}},
+                       3, std::nullopt, 3, 2),
+        "filled reflect");
+    check_transform(
+        filled, 1, true,
+        GeometricState({{0, 0}, {1, 0}, {2, 0}, {0, 1}, {1, 1},
+                        {2, 1}},
+                       2, std::nullopt, 2, 3),
+        "filled rotate 1 reflect");
+    check_transform(
+        filled, 2, true,
+        GeometricState({{1, 0}, {1, 1}, {1, 2}, {0, 0}, {0, 1},
+                        {0, 2}},
+                       1, std::nullopt, 3, 2),
+        "filled rotate 2 reflect");
+    check_transform(
+        filled, 3, true,
+        GeometricState({{2, 1}, {1, 1}, {0, 1}, {2, 0}, {1, 0},
+                        {0, 0}},
+                       0, std::nullopt, 2, 3),
+        "filled rotate 3 reflect");
 
     // Length-1 snake: head and tail are the same cell.
     check_transform(single, 1, false,
@@ -198,6 +289,10 @@ int main() {
                    0.4285714328289032f, 0.8571428656578064f,
                    0.1428571492433548f, 0.2857142984867096f},
                   "rect no food");
+    check_summary(filled,
+                  {0.0f, 0.0f, 0.0f, 1.0f, -1.0f, -0.5f, 0.0f, 0.5f,
+                   0.0f, 1.0f},
+                  "filled 3x2");
     check_summary(single,
                   {0.0f, 0.6363636255264282f, 0.3499999940395355f,
                    0.008333333767950535f, 0.0f, 0.0f,
@@ -218,6 +313,14 @@ int main() {
     check(absolute.heading ==
               std::array<float, 4>{0.0f, 1.0f, 0.0f, 0.0f},
           "absolute heading one-hot");
+    check_plane_cells(absolute.spatial, 0, 12, 12, {{5, 7}},
+                      "absolute head cell");
+    check_plane_cells(absolute.spatial, 1, 12, 12, {{5, 5}, {5, 6}},
+                      "absolute body cells");
+    check_plane_cells(absolute.spatial, 2, 12, 12, {{2, 9}},
+                      "absolute food cell");
+    check_plane_cells(absolute.spatial, 3, 12, 12, {{5, 5}},
+                      "absolute tail cell");
 
     // Egocentric encoding: channel sums and head placement (Python).
     const auto ego = narcade::encode_egocentric(square);
@@ -230,6 +333,13 @@ int main() {
           "ego wall count mid-board");
     check(ego.local[static_cast<std::size_t>(4 * 9 + 4)] == 1.0f,
           "ego head at centre");
+    // Exact egocentric cells (Python), not only channel sums.
+    check_plane_cells(ego.local, 0, 9, 9, {{4, 4}}, "ego head cell");
+    check_plane_cells(ego.local, 1, 9, 9, {{5, 4}, {6, 4}},
+                      "ego body cells");
+    check_plane_cells(ego.local, 2, 9, 9, {{2, 1}}, "ego food cell");
+    check_plane_cells(ego.local, 3, 9, 9, {{6, 4}}, "ego tail cell");
+    check_plane_cells(ego.local, 4, 9, 9, {}, "ego wall cells");
     check(ego.summary == narcade::global_summary(square),
           "ego summary matches global summary");
     // Heading alignment: rotating the whole situation changes
@@ -246,6 +356,12 @@ int main() {
           "ego wall count at corner");
     check(plane_sum(ego_rect.local, 2, 9, 9) == 0.0f,
           "ego food count without food");
+    check_plane_cells(ego_rect.local, 0, 9, 9, {{4, 4}},
+                      "ego rect head cell");
+    check_plane_cells(ego_rect.local, 1, 9, 9,
+                      {{4, 5}, {5, 5}, {6, 5}}, "ego rect body cells");
+    check_plane_cells(ego_rect.local, 3, 9, 9, {{6, 5}},
+                      "ego rect tail cell");
     check_throws([&] { narcade::encode_egocentric(square, 8); },
                  "even window refused");
     check_throws([&] { narcade::encode_egocentric(square, 0); },
@@ -295,6 +411,81 @@ int main() {
                 expanded, {{single, narcade::kStraight, "g2"}});
         },
         "shared group leakage refused");
+
+
+    // Edge regressions: degenerate boards, extreme turn counts and
+    // states that bypassed the validating constructor must raise
+    // std::invalid_argument, never NaN or undefined behavior.
+    check_throws(
+        [] {
+            narcade::global_summary(
+                GeometricState({{0, 0}}, 1, std::nullopt, 1, 1));
+        },
+        "1x1 global summary refused");
+    check_throws(
+        [] {
+            narcade::global_summary(
+                GeometricState({{0, 0}}, 1, Cell{4, 0}, 1, 5));
+        },
+        "1-wide global summary refused");
+    check_throws(
+        [] {
+            narcade::global_summary(
+                GeometricState({{0, 0}}, 1, Cell{0, 4}, 5, 1));
+        },
+        "1-tall global summary refused");
+    check_throws(
+        [] {
+            narcade::encode_egocentric(
+                GeometricState({{0, 0}}, 1, std::nullopt, 1, 1));
+        },
+        "1x1 egocentric refused");
+    // INT_MIN quarter turns normalize to 0; negating the raw count
+    // in the inverse used to overflow.
+    const int int_min = std::numeric_limits<int>::min();
+    check(narcade::transform_state(square, int_min) == square,
+          "INT_MIN quarter turns wrap to identity");
+    check(narcade::inverse_transform_state(square, int_min) == square,
+          "INT_MIN inverse is identity");
+    check(narcade::inverse_transform_state(
+              narcade::transform_state(square, int_min + 1),
+              int_min + 1) == square,
+          "INT_MIN+1 inverse round trip");
+    check(narcade::transform_action(narcade::kLeft, int_min, true) ==
+              narcade::kRight,
+          "INT_MIN action transform");
+    // A default-constructed state has an empty body; every entry
+    // point refuses it instead of reading body.back() past the end.
+    const GeometricState empty;
+    check_throws([&] { narcade::transform_state(empty); },
+                 "empty state transform refused");
+    check_throws([&] { narcade::encode_absolute(empty); },
+                 "empty state absolute refused");
+    check_throws([&] { narcade::global_summary(empty); },
+                 "empty state summary refused");
+    check_throws([&] { narcade::encode_egocentric(empty); },
+                 "empty state egocentric refused");
+    check_throws(
+        [&] {
+            narcade::expand_augmentation(
+                {{empty, narcade::kStraight, "g-empty"}}, "none");
+        },
+        "empty state augmentation refused");
+    // Mutating public fields after construction is re-validated.
+    GeometricState mutated = square;
+    mutated.heading = int_min;
+    check_throws([&] { narcade::global_summary(mutated); },
+                 "mutated heading refused");
+    check_throws([&] { narcade::transform_state(mutated, 0, true); },
+                 "mutated heading reflect refused");
+    mutated = square;
+    mutated.body.clear();
+    check_throws([&] { narcade::encode_absolute(mutated); },
+                 "cleared body refused");
+    mutated = square;
+    mutated.width = 3;
+    check_throws([&] { narcade::encode_absolute(mutated); },
+                 "mutated width refused");
 
     if (failures != 0) {
         std::cout << failures << " transforms parity failure(s)\n";
