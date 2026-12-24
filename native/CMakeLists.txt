@@ -496,3 +496,32 @@ if(TARGET narcade_native)
   target_link_libraries(narcade_native
                         PRIVATE narcade_experiment_seeds)
 endif()
+
+# --- Native planning versus inference tradeoff contract --------------
+# C++20 port of the measurement contract in
+# src/narcade/planning_tradeoff.py minus JSON document IO: row
+# validation, summary recomputation from per-episode rows,
+# nearest-rank percentiles, latency-budget selection judged p95
+# first and score second, and paired differences. Parity is gated
+# on frozen Python-reference values in the unit test.
+add_library(narcade_planning_tradeoff src/planning_tradeoff.cpp)
+target_include_directories(narcade_planning_tradeoff PUBLIC include)
+target_compile_options(narcade_planning_tradeoff
+                       PRIVATE -Wall -Wextra)
+
+add_executable(planning_tradeoff_unit_test
+               tests/planning_tradeoff_unit_test.cpp)
+target_link_libraries(planning_tradeoff_unit_test
+                      PRIVATE narcade_planning_tradeoff)
+target_compile_options(planning_tradeoff_unit_test
+                       PRIVATE -Wall -Wextra)
+
+add_test(NAME planning_tradeoff_unit
+         COMMAND planning_tradeoff_unit_test)
+
+if(TARGET narcade_native)
+  set_target_properties(narcade_planning_tradeoff
+                        PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(narcade_native
+                        PRIVATE narcade_planning_tradeoff)
+endif()

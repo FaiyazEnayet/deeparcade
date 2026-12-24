@@ -31,6 +31,8 @@
 
 #include <cstdint>
 #include <deque>
+#include <map>
+#include <tuple>
 #include <optional>
 #include <string>
 #include <utility>
@@ -45,6 +47,7 @@
 #include "narcade/rng.hpp"
 #include "narcade/snake.hpp"
 #include "narcade/experiment_seeds.hpp"
+#include "narcade/planning_tradeoff.hpp"
 #include "narcade/replay.hpp"
 #include "narcade/transforms.hpp"
 
@@ -420,4 +423,78 @@ PYBIND11_MODULE(narcade_native, m) {
           py::arg("seed") = 7, py::arg("episodes") = 30000);
     m.def("legacy_eval_seed_range", &legacy_eval_seed_range,
           py::arg("n") = 500);
+
+    // Planning versus inference tradeoff contract
+    // (narcade.planning_tradeoff port): summaries recompute from
+    // rows, selection is judged p95 first and score second.
+    m.def("tradeoff_percentile", &tradeoff_percentile,
+          py::arg("values"), py::arg("q"));
+    m.def("select_under_latency_budget",
+          [](const std::vector<std::tuple<std::string, double,
+                                          double>>& arms,
+             double p95_budget_seconds) {
+              std::map<std::string, ArmSummary> summaries;
+              for (const auto& [name, mean_score, p95] : arms) {
+                  ArmSummary summary;
+                  summary.mean_score = mean_score;
+                  summary.p95_seconds = p95;
+                  summaries[name] = summary;
+              }
+              const LatencySelection selection =
+                  select_under_latency_budget(summaries,
+                                              p95_budget_seconds);
+              py::object selected =
+                  selection.selected.has_value()
+                      ? py::object(py::str(*selection.selected))
+                      : py::object(py::none());
+              return py::make_tuple(selection.p95_budget_seconds,
+                                    selection.eligible, selected);
+          },
+          py::arg("arms"), py::arg("p95_budget_seconds"));
+    m.def("summarize_arm_rows",
+          [](const std::vector<
+                 std::tuple<std::int64_t, std::int64_t, std::int64_t,
+                            std::vector<double>, std::int64_t,
+                            std::int64_t, std::int64_t, std::int64_t,
+                            std::int64_t, std::int64_t>>& rows) {
+              std::vector<TradeoffRow> native_rows;
+              native_rows.reserve(rows.size());
+              for (const auto& row : rows) {
+                  TradeoffRow native_row;
+                  native_row.index = std::get<0>(row);
+                  native_row.score = std::get<1>(row);
+                  native_row.steps = std::get<2>(row);
+                  native_row.decision_seconds = std::get<3>(row);
+                  native_row.decisions = static_cast<std::int64_t>(
+                      native_row.decision_seconds.size());
+                  native_row.simulations_completed = std::get<4>(row);
+                  native_row.nodes_created_total = std::get<5>(row);
+                  native_row.nodes_created_max = std::get<6>(row);
+                  native_row.deadline_hits = std::get<7>(row);
+                  native_row.node_budget_hits = std::get<8>(row);
+                  native_row.value_evaluations = std::get<9>(row);
+                  native_rows.push_back(std::move(native_row));
+              }
+              const ArmSummary summary =
+                  summarize_arm_rows(native_rows);
+              py::dict out;
+              out["episodes"] = summary.episodes;
+              out["mean_score"] = summary.mean_score;
+              out["mean_steps"] = summary.mean_steps;
+              out["decisions"] = summary.decisions;
+              out["mean_seconds"] = summary.mean_seconds;
+              out["p50_seconds"] = summary.p50_seconds;
+              out["p95_seconds"] = summary.p95_seconds;
+              out["simulations_per_decision"] =
+                  summary.simulations_per_decision;
+              out["nodes_per_decision"] = summary.nodes_per_decision;
+              out["nodes_max"] = summary.nodes_max;
+              out["deadline_hit_rate"] = summary.deadline_hit_rate;
+              out["node_budget_hit_rate"] =
+                  summary.node_budget_hit_rate;
+              out["value_evaluations_per_decision"] =
+                  summary.value_evaluations_per_decision;
+              return out;
+          },
+          py::arg("rows"));
 }
