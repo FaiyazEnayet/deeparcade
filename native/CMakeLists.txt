@@ -444,3 +444,28 @@ if(TARGET narcade_native)
                         PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_link_libraries(narcade_native PRIVATE narcade_transforms)
 endif()
+
+# --- Native prioritized replay and n-step returns --------------------
+# C++20 port of src/narcade/replay.py: proportional prioritized
+# replay over caller-owned transition ids (segment sum-tree,
+# importance weights, validate-before-mutate priority updates) and
+# n-step returns with the sliding accumulator. Sampling takes
+# caller-supplied uniform draws, so runs reproduce from recorded
+# draws. Python stays the reference; nothing activates by default.
+# Parity is gated on frozen Python-reference values in the unit
+# test, including a batch sampled from NumPy's exact draws.
+add_library(narcade_replay src/replay.cpp)
+target_include_directories(narcade_replay PUBLIC include)
+target_compile_options(narcade_replay PRIVATE -Wall -Wextra)
+
+add_executable(replay_unit_test tests/replay_unit_test.cpp)
+target_link_libraries(replay_unit_test PRIVATE narcade_replay)
+target_compile_options(replay_unit_test PRIVATE -Wall -Wextra)
+
+add_test(NAME replay_unit COMMAND replay_unit_test)
+
+if(TARGET narcade_native)
+  set_target_properties(narcade_replay
+                        PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(narcade_native PRIVATE narcade_replay)
+endif()

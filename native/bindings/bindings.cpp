@@ -44,6 +44,7 @@
 #include "narcade/qlearn.hpp"
 #include "narcade/rng.hpp"
 #include "narcade/snake.hpp"
+#include "narcade/replay.hpp"
 #include "narcade/transforms.hpp"
 
 namespace py = pybind11;
@@ -315,4 +316,79 @@ PYBIND11_MODULE(narcade_native, m) {
           py::arg("body"), py::arg("heading"), py::arg("food"),
           py::arg("width") = 12, py::arg("height") = 12,
           py::arg("window") = kEgocentricWindow);
+
+    // Prioritized replay and n-step returns (narcade.replay port).
+    // Transitions cross as caller-owned integer ids; sampling takes
+    // uniform draws so a batch reproduces from its recorded draws.
+    m.def("n_step_return",
+          [](const std::vector<double>& rewards,
+             const std::vector<bool>& dones, double gamma,
+             double bootstrap_value) {
+              const NStepReturn result =
+                  n_step_return(rewards, dones, gamma, bootstrap_value);
+              return py::make_tuple(result.value, result.horizon,
+                                    result.truncated);
+          },
+          py::arg("rewards"), py::arg("dones"), py::arg("gamma"),
+          py::arg("bootstrap_value") = 0.0);
+    py::class_<NStepAccumulator>(m, "NStepAccumulator")
+        .def(py::init<int, double>(), py::arg("n"), py::arg("gamma"))
+        .def("push",
+             [](NStepAccumulator& accumulator, std::int64_t state,
+                int action, double reward, std::int64_t next_state,
+                bool done) {
+                 py::list out;
+                 for (const NStepTransition& emitted :
+                      accumulator.push(ReplayTransition{
+                          state, action, reward, next_state, done})) {
+                     out.append(py::make_tuple(
+                         emitted.state, emitted.action, emitted.value,
+                         emitted.next_state, emitted.done,
+                         emitted.horizon));
+                 }
+                 return out;
+             },
+             py::arg("state"), py::arg("action"), py::arg("reward"),
+             py::arg("next_state"), py::arg("done"))
+        .def("flush", [](NStepAccumulator& accumulator) {
+            py::list out;
+            for (const NStepTransition& emitted :
+                 accumulator.flush()) {
+                out.append(py::make_tuple(
+                    emitted.state, emitted.action, emitted.value,
+                    emitted.next_state, emitted.done, emitted.horizon));
+            }
+            return out;
+        })
+        .def_property_readonly("pending",
+                               &NStepAccumulator::pending);
+    py::class_<PrioritizedReplayBuffer>(m, "PrioritizedReplayBuffer")
+        .def(py::init<int, double, double>(), py::arg("capacity"),
+             py::arg("alpha") = 0.6, py::arg("epsilon") = 1e-6)
+        .def("add", &PrioritizedReplayBuffer::add,
+             py::arg("transition_id"))
+        .def("sample_with_draws",
+             [](const PrioritizedReplayBuffer& buffer,
+                const std::vector<double>& draws, double beta) {
+                 const ReplaySample sample =
+                     buffer.sample_with_draws(draws, beta);
+                 return py::make_tuple(sample.indices,
+                                       sample.transition_ids,
+                                       sample.weights);
+             },
+             py::arg("draws"), py::arg("beta") = 0.4)
+        .def("update_priorities",
+             &PrioritizedReplayBuffer::update_priorities,
+             py::arg("indices"), py::arg("td_errors"))
+        .def_property_readonly("priorities",
+                               &PrioritizedReplayBuffer::priorities)
+        .def_property_readonly(
+            "transition_ids",
+            &PrioritizedReplayBuffer::transition_ids)
+        .def_property_readonly(
+            "sampling_probabilities",
+            &PrioritizedReplayBuffer::sampling_probabilities)
+        .def("total_scaled_priority",
+             &PrioritizedReplayBuffer::total_scaled_priority)
+        .def("__len__", &PrioritizedReplayBuffer::size);
 }
