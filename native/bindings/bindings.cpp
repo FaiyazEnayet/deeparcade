@@ -40,13 +40,13 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "narcade/replay.hpp"
 #include "narcade/mcts.hpp"
+#include "narcade/experiment_seeds.hpp"
 #include "narcade/policies.hpp"
 #include "narcade/qlearn.hpp"
 #include "narcade/rng.hpp"
 #include "narcade/snake.hpp"
-#include "narcade/experiment_seeds.hpp"
-#include "narcade/replay.hpp"
 #include "narcade/transforms.hpp"
 
 namespace py = pybind11;
@@ -269,6 +269,34 @@ PYBIND11_MODULE(narcade_native, m) {
         .def_property_readonly("gamma", &QLearningAgent::gamma)
         .def_property_readonly("epsilon", &QLearningAgent::epsilon);
 
+    // Split registry and episode keys (narcade.experiment_seeds
+    // port): derived keys are identical to the Python registry, so
+    // native and Python runners address the same episodes.
+    m.def("derive_key", &derive_key, py::arg("namespace"),
+          py::arg("index"), py::arg("domain"));
+    m.def("episode_keys",
+          [](const std::string& split_namespace, std::int64_t start,
+             std::int64_t count) {
+              py::list out;
+              for (const EpisodeKey& key :
+                   episode_keys(split_namespace, start, count)) {
+                  out.append(py::make_tuple(key.split_namespace,
+                                            key.index, key.env_key,
+                                            key.policy_key));
+              }
+              return out;
+          },
+          py::arg("namespace"), py::arg("start"), py::arg("count"));
+    m.def("check_split_use", &check_split_use, py::arg("namespace"),
+          py::arg("purpose"));
+    m.def("check_split_allocation", &check_split_allocation,
+          py::arg("namespace"), py::arg("start"), py::arg("count"),
+          py::arg("study"));
+    m.def("legacy_training_seed_range", &legacy_training_seed_range,
+          py::arg("seed") = 7, py::arg("episodes") = 30000);
+    m.def("legacy_eval_seed_range", &legacy_eval_seed_range,
+          py::arg("n") = 500);
+
     py::class_<RandomPolicy>(m, "RandomPolicy")
         .def(py::init<std::int64_t>(), py::arg("seed") = 0)
         // The Python RandomPolicy.act(env) ignores the env; the native
@@ -286,6 +314,82 @@ PYBIND11_MODULE(narcade_native, m) {
         .def("act", &QTablePolicy::act, py::arg("env"))
         .def("best_action", &QTablePolicy::best_action)
         .def_property_readonly("qtable", &QTablePolicy::qtable);
+
+    // Prioritized replay and n-step returns (narcade.replay port).
+    // Transitions cross as caller-owned integer ids; sampling takes
+    // uniform draws so a batch reproduces from its recorded draws.
+    m.def("n_step_return",
+          [](const std::vector<double>& rewards,
+             const std::vector<bool>& dones, double gamma,
+             double bootstrap_value) {
+              const NStepReturn result =
+                  n_step_return(rewards, dones, gamma, bootstrap_value);
+              return py::make_tuple(result.value, result.horizon,
+                                    result.truncated);
+          },
+          py::arg("rewards"), py::arg("dones"), py::arg("gamma"),
+          py::arg("bootstrap_value") = 0.0);
+    py::class_<NStepAccumulator>(m, "NStepAccumulator")
+        .def(py::init<int, double>(), py::arg("n"), py::arg("gamma"))
+        .def("push",
+             [](NStepAccumulator& accumulator, std::int64_t state,
+                int action, double reward, std::int64_t next_state,
+                bool done) {
+                 py::list out;
+                 for (const NStepTransition& emitted :
+                      accumulator.push(ReplayTransition{
+                          state, action, reward, next_state, done})) {
+                     out.append(py::make_tuple(
+                         emitted.state, emitted.action, emitted.value,
+                         emitted.next_state, emitted.done,
+                         emitted.horizon));
+                 }
+                 return out;
+             },
+             py::arg("state"), py::arg("action"), py::arg("reward"),
+             py::arg("next_state"), py::arg("done"))
+        .def("flush", [](NStepAccumulator& accumulator) {
+            py::list out;
+            for (const NStepTransition& emitted :
+                 accumulator.flush()) {
+                out.append(py::make_tuple(
+                    emitted.state, emitted.action, emitted.value,
+                    emitted.next_state, emitted.done, emitted.horizon));
+            }
+            return out;
+        })
+        .def_property_readonly("pending",
+                               &NStepAccumulator::pending);
+    py::class_<PrioritizedReplayBuffer>(m, "PrioritizedReplayBuffer")
+        .def(py::init<int, double, double>(), py::arg("capacity"),
+             py::arg("alpha") = 0.6, py::arg("epsilon") = 1e-6)
+        .def("add", &PrioritizedReplayBuffer::add,
+             py::arg("transition_id"))
+        .def("sample_with_draws",
+             [](const PrioritizedReplayBuffer& buffer,
+                const std::vector<double>& draws, double beta) {
+                 const ReplaySample sample =
+                     buffer.sample_with_draws(draws, beta);
+                 return py::make_tuple(sample.indices,
+                                       sample.transition_ids,
+                                       sample.weights);
+             },
+             py::arg("draws"), py::arg("beta") = 0.4)
+        .def("update_priorities",
+             &PrioritizedReplayBuffer::update_priorities,
+             py::arg("indices"), py::arg("td_errors"))
+        .def_property_readonly("priorities",
+                               &PrioritizedReplayBuffer::priorities)
+        .def_property_readonly(
+            "transition_ids",
+            &PrioritizedReplayBuffer::transition_ids)
+        .def_property_readonly(
+            "sampling_probabilities",
+            &PrioritizedReplayBuffer::sampling_probabilities)
+        .def("total_scaled_priority",
+             &PrioritizedReplayBuffer::total_scaled_priority)
+        .def("__len__", &PrioritizedReplayBuffer::size);
+
 
     // Free-function forms of the policy actions, for callers that hold a
     // bare Q-table instead of a QTablePolicy object.
@@ -396,107 +500,4 @@ PYBIND11_MODULE(narcade_native, m) {
                   augmentation_samples_from_py(held_out_samples));
           },
           py::arg("train_samples"), py::arg("held_out_samples"));
-
-    // Prioritized replay and n-step returns (narcade.replay port).
-    // Transitions cross as caller-owned integer ids; sampling takes
-    // uniform draws so a batch reproduces from its recorded draws.
-    m.def("n_step_return",
-          [](const std::vector<double>& rewards,
-             const std::vector<bool>& dones, double gamma,
-             double bootstrap_value) {
-              const NStepReturn result =
-                  n_step_return(rewards, dones, gamma, bootstrap_value);
-              return py::make_tuple(result.value, result.horizon,
-                                    result.truncated);
-          },
-          py::arg("rewards"), py::arg("dones"), py::arg("gamma"),
-          py::arg("bootstrap_value") = 0.0);
-    py::class_<NStepAccumulator>(m, "NStepAccumulator")
-        .def(py::init<int, double>(), py::arg("n"), py::arg("gamma"))
-        .def("push",
-             [](NStepAccumulator& accumulator, std::int64_t state,
-                int action, double reward, std::int64_t next_state,
-                bool done) {
-                 py::list out;
-                 for (const NStepTransition& emitted :
-                      accumulator.push(ReplayTransition{
-                          state, action, reward, next_state, done})) {
-                     out.append(py::make_tuple(
-                         emitted.state, emitted.action, emitted.value,
-                         emitted.next_state, emitted.done,
-                         emitted.horizon));
-                 }
-                 return out;
-             },
-             py::arg("state"), py::arg("action"), py::arg("reward"),
-             py::arg("next_state"), py::arg("done"))
-        .def("flush", [](NStepAccumulator& accumulator) {
-            py::list out;
-            for (const NStepTransition& emitted :
-                 accumulator.flush()) {
-                out.append(py::make_tuple(
-                    emitted.state, emitted.action, emitted.value,
-                    emitted.next_state, emitted.done, emitted.horizon));
-            }
-            return out;
-        })
-        .def_property_readonly("pending",
-                               &NStepAccumulator::pending);
-    py::class_<PrioritizedReplayBuffer>(m, "PrioritizedReplayBuffer")
-        .def(py::init<int, double, double>(), py::arg("capacity"),
-             py::arg("alpha") = 0.6, py::arg("epsilon") = 1e-6)
-        .def("add", &PrioritizedReplayBuffer::add,
-             py::arg("transition_id"))
-        .def("sample_with_draws",
-             [](const PrioritizedReplayBuffer& buffer,
-                const std::vector<double>& draws, double beta) {
-                 const ReplaySample sample =
-                     buffer.sample_with_draws(draws, beta);
-                 return py::make_tuple(sample.indices,
-                                       sample.transition_ids,
-                                       sample.weights);
-             },
-             py::arg("draws"), py::arg("beta") = 0.4)
-        .def("update_priorities",
-             &PrioritizedReplayBuffer::update_priorities,
-             py::arg("indices"), py::arg("td_errors"))
-        .def_property_readonly("priorities",
-                               &PrioritizedReplayBuffer::priorities)
-        .def_property_readonly(
-            "transition_ids",
-            &PrioritizedReplayBuffer::transition_ids)
-        .def_property_readonly(
-            "sampling_probabilities",
-            &PrioritizedReplayBuffer::sampling_probabilities)
-        .def("total_scaled_priority",
-             &PrioritizedReplayBuffer::total_scaled_priority)
-        .def("__len__", &PrioritizedReplayBuffer::size);
-
-    // Split registry and episode keys (narcade.experiment_seeds
-    // port): derived keys are identical to the Python registry, so
-    // native and Python runners address the same episodes.
-    m.def("derive_key", &derive_key, py::arg("namespace"),
-          py::arg("index"), py::arg("domain"));
-    m.def("episode_keys",
-          [](const std::string& split_namespace, std::int64_t start,
-             std::int64_t count) {
-              py::list out;
-              for (const EpisodeKey& key :
-                   episode_keys(split_namespace, start, count)) {
-                  out.append(py::make_tuple(key.split_namespace,
-                                            key.index, key.env_key,
-                                            key.policy_key));
-              }
-              return out;
-          },
-          py::arg("namespace"), py::arg("start"), py::arg("count"));
-    m.def("check_split_use", &check_split_use, py::arg("namespace"),
-          py::arg("purpose"));
-    m.def("check_split_allocation", &check_split_allocation,
-          py::arg("namespace"), py::arg("start"), py::arg("count"),
-          py::arg("study"));
-    m.def("legacy_training_seed_range", &legacy_training_seed_range,
-          py::arg("seed") = 7, py::arg("episodes") = 30000);
-    m.def("legacy_eval_seed_range", &legacy_eval_seed_range,
-          py::arg("n") = 500);
 }
