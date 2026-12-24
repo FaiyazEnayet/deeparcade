@@ -44,6 +44,7 @@
 #include "narcade/qlearn.hpp"
 #include "narcade/rng.hpp"
 #include "narcade/snake.hpp"
+#include "narcade/transforms.hpp"
 
 namespace py = pybind11;
 
@@ -140,6 +141,40 @@ int mcts_search(MCTSPlayer& player, const py::object& env,
 
 }  // namespace
 
+
+// GeometricState conversion for the transforms bindings: a state
+// crosses the boundary as (body, heading, food, width, height),
+// where body is a sequence of (row, col) pairs and food is a pair
+// or None, matching narcade.transforms.GeometricState fields.
+GeometricState geometric_state_from_py(
+    const std::vector<std::pair<int, int>>& body, int heading,
+    const std::optional<std::pair<int, int>>& food, int width,
+    int height) {
+    std::vector<Cell> cells;
+    cells.reserve(body.size());
+    for (const auto& cell : body) {
+        cells.push_back(Cell{cell.first, cell.second});
+    }
+    std::optional<Cell> food_cell;
+    if (food.has_value()) {
+        food_cell = Cell{food->first, food->second};
+    }
+    return GeometricState(std::move(cells), heading, food_cell, width,
+                          height);
+}
+
+py::tuple geometric_state_to_py(const GeometricState& state) {
+    py::list body;
+    for (const Cell cell : state.body) {
+        body.append(cell_tuple(cell));
+    }
+    py::object food = state.food.has_value()
+                          ? py::object(cell_tuple(*state.food))
+                          : py::object(py::none());
+    return py::make_tuple(body, state.heading, food, state.width,
+                          state.height);
+}
+
 PYBIND11_MODULE(narcade_native, m) {
     m.doc() = "Native DeepArcade core (C++20) exposed via pybind11. "
               "Thin bindings over the fixture-verified implementations "
@@ -233,4 +268,51 @@ PYBIND11_MODULE(narcade_native, m) {
              py::arg("walls") = py::none())
         .def("act", &mcts_search, py::arg("env"),
              py::arg("walls") = py::none());
+
+    // Geometric transforms (narcade.transforms port): dihedral
+    // state/action transforms, egocentric encoding with its global
+    // summary, and symmetry augmentation with the leakage guard.
+    m.def("transform_geometric_state",
+          [](const std::vector<std::pair<int, int>>& body, int heading,
+             const std::optional<std::pair<int, int>>& food, int width,
+             int height, int quarter_turns, bool reflect) {
+              return geometric_state_to_py(transform_state(
+                  geometric_state_from_py(body, heading, food, width,
+                                          height),
+                  quarter_turns, reflect));
+          },
+          py::arg("body"), py::arg("heading"), py::arg("food"),
+          py::arg("width") = 12, py::arg("height") = 12,
+          py::arg("quarter_turns") = 0, py::arg("reflect") = false);
+    m.def("transform_action", &transform_action, py::arg("action"),
+          py::arg("quarter_turns") = 0, py::arg("reflect") = false);
+    m.def("global_summary",
+          [](const std::vector<std::pair<int, int>>& body, int heading,
+             const std::optional<std::pair<int, int>>& food, int width,
+             int height) {
+              const auto summary = global_summary(
+                  geometric_state_from_py(body, heading, food, width,
+                                          height));
+              return std::vector<float>(summary.begin(),
+                                        summary.end());
+          },
+          py::arg("body"), py::arg("heading"), py::arg("food"),
+          py::arg("width") = 12, py::arg("height") = 12);
+    m.def("encode_egocentric",
+          [](const std::vector<std::pair<int, int>>& body, int heading,
+             const std::optional<std::pair<int, int>>& food, int width,
+             int height, int window) {
+              const EgocentricEncoding encoding = encode_egocentric(
+                  geometric_state_from_py(body, heading, food, width,
+                                          height),
+                  window);
+              return py::make_tuple(
+                  encoding.local,
+                  std::vector<float>(encoding.summary.begin(),
+                                     encoding.summary.end()),
+                  encoding.window);
+          },
+          py::arg("body"), py::arg("heading"), py::arg("food"),
+          py::arg("width") = 12, py::arg("height") = 12,
+          py::arg("window") = kEgocentricWindow);
 }
