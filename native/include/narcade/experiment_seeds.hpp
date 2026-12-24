@@ -38,7 +38,11 @@
 //
 // Parity is gated on native/tests/experiment_seeds_unit_test.cpp,
 // whose expected keys come from the Python reference across all
-// three namespaces and both domains.
+// three namespaces and both domains. Python integers do not
+// overflow; a native range whose end would leave the int64 domain
+// (episode keys, legacy seed ranges, split allocations, the legacy
+// training key) raises std::invalid_argument instead of invoking
+// signed-overflow undefined behavior.
 #ifndef NARCADE_EXPERIMENT_SEEDS_HPP
 #define NARCADE_EXPERIMENT_SEEDS_HPP
 
@@ -88,22 +92,27 @@ struct EpisodeKey {
 };
 
 // `count` episode keys starting at `start` in `split_namespace`.
+// Throws std::invalid_argument for a negative count, a negative
+// start with count > 0, or a range ending past INT64_MAX.
 std::vector<EpisodeKey> episode_keys(const std::string& split_namespace,
                                      std::int64_t start,
                                      std::int64_t count);
 
 // Legacy training environment seed, centralized without changing
-// it: base_seed + episode_index, episodes numbered from 1.
+// it: base_seed + episode_index, episodes numbered from 1. Throws
+// std::invalid_argument if the sum leaves the int64 range.
 std::int64_t training_env_key(std::int64_t base_seed,
                               std::int64_t episode_index);
 
 // Environment seed range of train.py at the given defaults:
 // episodes numbered from 1, so seed + 1 through seed + episodes.
+// Throws std::invalid_argument if either end leaves int64.
 std::pair<std::int64_t, std::int64_t> legacy_training_seed_range(
     std::int64_t seed = 7, std::int64_t episodes = 30000);
 
 // Independent evaluation seed range of scripts/evaluate.py: 5000
-// through 5000 + n - 1.
+// through 5000 + n - 1. Throws std::invalid_argument if the end
+// leaves the int64 range.
 std::pair<std::int64_t, std::int64_t> legacy_eval_seed_range(
     std::int64_t n = 500);
 
@@ -132,7 +141,8 @@ const std::vector<SplitAllocation>& split_allocations();
 // Refuse an index range that overlaps another study's allocation in
 // the same namespace. A study may re-check its own recorded range;
 // anything else that intersects a recorded range throws, so
-// final-test episodes are never silently re-read as fresh.
+// final-test episodes are never silently re-read as fresh. A range
+// ending past INT64_MAX throws std::invalid_argument as well.
 void check_split_allocation(const std::string& split_namespace,
                             std::int64_t start, std::int64_t count,
                             const std::string& study);

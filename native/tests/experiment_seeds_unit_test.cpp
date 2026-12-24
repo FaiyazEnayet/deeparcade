@@ -6,9 +6,13 @@
 // (SHA-256 of "deeparcade-v1:<namespace>:<index>:<domain>", first 8
 // bytes big-endian) across all three namespaces, both domains, and
 // indices spanning the recorded allocations. The SHA-256 itself is
-// also checked against the FIPS 180-4 "abc" example digest.
+// also checked against the FIPS 180-4 "abc" example digest. The
+// overflow regressions at the end pin the checked int64 range
+// arithmetic: every one of those calls was signed-overflow
+// undefined behavior before the checks existed.
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -179,6 +183,68 @@ int main() {
             narcade::check_split_allocation("test", 10000, 0, "NEW");
         },
         "zero allocation count refused");
+
+
+    // Overflow regressions: ranges ending past INT64_MAX (and sums
+    // leaving int64 at either end) refuse with
+    // std::invalid_argument instead of overflowing. Each call
+    // below was signed-overflow UB under UBSan before the checked
+    // arithmetic landed.
+    constexpr std::int64_t kMax =
+        std::numeric_limits<std::int64_t>::max();
+    constexpr std::int64_t kMin =
+        std::numeric_limits<std::int64_t>::min();
+    check_throws(
+        [] {
+            narcade::check_split_allocation(
+                "test", std::numeric_limits<std::int64_t>::max(), 2,
+                "NEW");
+        },
+        "allocation ending past INT64_MAX refused");
+    check_throws(
+        [] {
+            narcade::check_split_allocation(
+                "test", std::numeric_limits<std::int64_t>::max() - 4,
+                6, "NEW");
+        },
+        "allocation crossing INT64_MAX refused");
+    // The widest allocation that still fits passes the overlap
+    // guard (it intersects no recorded range).
+    narcade::check_split_allocation("test", kMax - 4, 5, "NEW");
+    check_throws(
+        [] { narcade::episode_keys("test", kMax, 2); },
+        "episode keys ending past INT64_MAX refused");
+    check_throws(
+        [] { narcade::episode_keys("test", kMax - 1, 3); },
+        "episode keys crossing INT64_MAX refused");
+    check_throws([] { narcade::episode_keys("test", -1, 1); },
+                 "negative episode start refused");
+    check(narcade::episode_keys("test", -1, 0).empty(),
+          "zero count with negative start is empty");
+    // A single key at INT64_MAX itself is in range.
+    const auto last_key = narcade::episode_keys("test", kMax, 1);
+    check(last_key.size() == 1u && last_key[0].index == kMax,
+          "episode key at INT64_MAX");
+    check_throws([] { narcade::training_env_key(kMax, 1); },
+                 "training key past INT64_MAX refused");
+    check_throws([] { narcade::training_env_key(kMin, -1); },
+                 "training key past INT64_MIN refused");
+    check(narcade::training_env_key(kMax, 0) == kMax,
+          "training key at INT64_MAX");
+    check_throws(
+        [] { narcade::legacy_training_seed_range(kMax, 1); },
+        "legacy training range past INT64_MAX refused");
+    check_throws(
+        [] { narcade::legacy_training_seed_range(7, kMax); },
+        "legacy training episodes past INT64_MAX refused");
+    check_throws(
+        [] { narcade::legacy_training_seed_range(kMin, -1); },
+        "legacy training range past INT64_MIN refused");
+    check_throws([] { narcade::legacy_eval_seed_range(kMax); },
+                 "legacy eval range past INT64_MAX refused");
+    check(narcade::legacy_eval_seed_range(kMax - 4999) ==
+              std::pair<std::int64_t, std::int64_t>{5000, kMax},
+          "legacy eval range ending at INT64_MAX");
 
     if (failures != 0) {
         std::cout << failures

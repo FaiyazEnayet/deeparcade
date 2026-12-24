@@ -5,6 +5,7 @@
 #include "narcade/experiment_seeds.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 
 namespace narcade {
@@ -29,6 +30,34 @@ constexpr std::array<std::uint32_t, 64> kRoundConstants = {
 
 std::uint32_t rotate_right(std::uint32_t value, int bits) {
     return (value >> bits) | (value << (32 - bits));
+}
+
+
+// Checked int64 addition for the range arithmetic below. Python
+// integers do not overflow, so a range whose end leaves the int64
+// domain has no native counterpart: refuse it with
+// std::invalid_argument instead of invoking signed-overflow
+// undefined behavior on start + count - 1 and its siblings.
+std::int64_t checked_add(std::int64_t lhs, std::int64_t rhs,
+                         const char* what) {
+    constexpr std::int64_t kMax =
+        std::numeric_limits<std::int64_t>::max();
+    constexpr std::int64_t kMin =
+        std::numeric_limits<std::int64_t>::min();
+    if ((rhs > 0 && lhs > kMax - rhs) ||
+        (rhs < 0 && lhs < kMin - rhs)) {
+        throw std::invalid_argument(
+            std::string(what) + " leaves the int64 range: " +
+            std::to_string(lhs) + " + " + std::to_string(rhs));
+    }
+    return lhs + rhs;
+}
+
+// Inclusive end of a `count`-long range starting at `start`
+// (count > 0), checked: start + count - 1 without overflow.
+std::int64_t checked_range_end(std::int64_t start,
+                               std::int64_t count, const char* what) {
+    return checked_add(start, count - 1, what);
 }
 
 bool is_namespace(const std::string& name) {
@@ -185,9 +214,22 @@ std::vector<EpisodeKey> episode_keys(
             "episode count must be non-negative, got " +
             std::to_string(count));
     }
+    if (count == 0) {
+        return {};
+    }
+    if (start < 0) {
+        // derive_key refuses the first index, as Python does.
+        throw std::invalid_argument(
+            "episode index must be a non-negative int, got " +
+            std::to_string(start));
+    }
+    // The last index must stay inside int64; checking it up front
+    // also keeps the loop bound and the reserve below honest.
+    (void)checked_range_end(start, count, "episode key range");
     std::vector<EpisodeKey> keys;
     keys.reserve(static_cast<std::size_t>(count));
-    for (std::int64_t i = start; i < start + count; ++i) {
+    for (std::int64_t offset = 0; offset < count; ++offset) {
+        const std::int64_t i = start + offset;
         keys.push_back(EpisodeKey{split_namespace, i,
                                   derive_key(split_namespace, i, "env"),
                                   derive_key(split_namespace, i,
@@ -198,17 +240,21 @@ std::vector<EpisodeKey> episode_keys(
 
 std::int64_t training_env_key(std::int64_t base_seed,
                               std::int64_t episode_index) {
-    return base_seed + episode_index;
+    return checked_add(base_seed, episode_index, "training env key");
 }
 
 std::pair<std::int64_t, std::int64_t> legacy_training_seed_range(
     std::int64_t seed, std::int64_t episodes) {
-    return {seed + 1, seed + episodes};
+    return {checked_add(seed, 1, "legacy training seed range"),
+            checked_add(seed, episodes,
+                        "legacy training seed range")};
 }
 
 std::pair<std::int64_t, std::int64_t> legacy_eval_seed_range(
     std::int64_t n) {
-    return {5000, 5000 + n - 1};
+    // 5000 + n - 1, associated so the checked addition is the only
+    // arithmetic that can leave the int64 range.
+    return {5000, checked_add(4999, n, "legacy eval seed range")};
 }
 
 void check_split_use(const std::string& split_namespace,
@@ -263,14 +309,16 @@ void check_split_allocation(const std::string& split_namespace,
             std::to_string(start) +
             " count=" + std::to_string(count));
     }
-    const std::int64_t end = start + count - 1;
+    const std::int64_t end =
+        checked_range_end(start, count, "split allocation range");
     for (const SplitAllocation& alloc : split_allocations()) {
         if (alloc.split_namespace != split_namespace ||
             alloc.study == study) {
             continue;
         }
         const std::int64_t lo = alloc.start;
-        const std::int64_t hi = alloc.start + alloc.count - 1;
+        const std::int64_t hi = checked_range_end(
+            alloc.start, alloc.count, "split allocation range");
         if (start <= hi && lo <= end) {
             throw std::invalid_argument(
                 "split allocation overlap: " + study + " " +

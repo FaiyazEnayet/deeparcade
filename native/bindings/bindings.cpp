@@ -33,6 +33,7 @@
 #include <deque>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -177,6 +178,41 @@ py::tuple geometric_state_to_py(const GeometricState& state) {
                           state.height);
 }
 
+// One augmentation sample crosses as (state, action, group_id),
+// where state is the (body, heading, food, width, height) tuple
+// above, matching the Python (GeometricState, action, group_id)
+// triples expand_augmentation and assert_no_group_leakage take.
+using GeometricStateTuple =
+    std::tuple<std::vector<std::pair<int, int>>, int,
+               std::optional<std::pair<int, int>>, int, int>;
+using AugmentationSampleTuple =
+    std::tuple<GeometricStateTuple, int, std::string>;
+
+std::vector<AugmentationSample> augmentation_samples_from_py(
+    const std::vector<AugmentationSampleTuple>& samples) {
+    std::vector<AugmentationSample> out;
+    out.reserve(samples.size());
+    for (const auto& [state, action, group_id] : samples) {
+        const auto& [body, heading, food, width, height] = state;
+        out.push_back(AugmentationSample{
+            geometric_state_from_py(body, heading, food, width,
+                                    height),
+            action, group_id});
+    }
+    return out;
+}
+
+py::list augmentation_samples_to_py(
+    const std::vector<AugmentationSample>& samples) {
+    py::list out;
+    for (const AugmentationSample& sample : samples) {
+        out.append(py::make_tuple(
+            geometric_state_to_py(sample.state), sample.action,
+            sample.group_id));
+    }
+    return out;
+}
+
 PYBIND11_MODULE(narcade_native, m) {
     m.doc() = "Native DeepArcade core (C++20) exposed via pybind11. "
               "Thin bindings over the fixture-verified implementations "
@@ -317,6 +353,49 @@ PYBIND11_MODULE(narcade_native, m) {
           py::arg("body"), py::arg("heading"), py::arg("food"),
           py::arg("width") = 12, py::arg("height") = 12,
           py::arg("window") = kEgocentricWindow);
+    m.def("inverse_transform_geometric_state",
+          [](const std::vector<std::pair<int, int>>& body, int heading,
+             const std::optional<std::pair<int, int>>& food, int width,
+             int height, int quarter_turns, bool reflect) {
+              return geometric_state_to_py(inverse_transform_state(
+                  geometric_state_from_py(body, heading, food, width,
+                                          height),
+                  quarter_turns, reflect));
+          },
+          py::arg("body"), py::arg("heading"), py::arg("food"),
+          py::arg("width") = 12, py::arg("height") = 12,
+          py::arg("quarter_turns") = 0, py::arg("reflect") = false);
+    m.def("encode_absolute",
+          [](const std::vector<std::pair<int, int>>& body, int heading,
+             const std::optional<std::pair<int, int>>& food, int width,
+             int height) {
+              const AbsoluteEncoding encoding = encode_absolute(
+                  geometric_state_from_py(body, heading, food, width,
+                                          height));
+              return py::make_tuple(
+                  encoding.spatial,
+                  std::vector<float>(encoding.heading.begin(),
+                                     encoding.heading.end()),
+                  encoding.width, encoding.height);
+          },
+          py::arg("body"), py::arg("heading"), py::arg("food"),
+          py::arg("width") = 12, py::arg("height") = 12);
+    m.def("expand_augmentation",
+          [](const std::vector<AugmentationSampleTuple>& samples,
+             const std::string& mode) {
+              return augmentation_samples_to_py(expand_augmentation(
+                  augmentation_samples_from_py(samples), mode));
+          },
+          py::arg("samples"), py::arg("mode"));
+    m.def("assert_no_group_leakage",
+          [](const std::vector<AugmentationSampleTuple>& train_samples,
+             const std::vector<AugmentationSampleTuple>&
+                 held_out_samples) {
+              assert_no_group_leakage(
+                  augmentation_samples_from_py(train_samples),
+                  augmentation_samples_from_py(held_out_samples));
+          },
+          py::arg("train_samples"), py::arg("held_out_samples"));
 
     // Prioritized replay and n-step returns (narcade.replay port).
     // Transitions cross as caller-owned integer ids; sampling takes

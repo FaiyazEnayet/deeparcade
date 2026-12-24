@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -16,6 +17,40 @@ namespace {
 // snake.py DIRS: up, right, down, left as (drow, dcol).
 constexpr std::array<Cell, 4> kDirs = {Cell{-1, 0}, Cell{0, 1},
                                        Cell{1, 0}, Cell{0, -1}};
+
+
+// The struct fields are public, so a default-constructed or mutated
+// state can reach the entry points below without passing the
+// validating constructor. Re-check the constructor invariants at
+// every entry point so an empty body, an out-of-range heading or an
+// off-board cell raises std::invalid_argument instead of reading
+// past the body or indexing a direction table out of bounds. The
+// checks and messages match the constructor (and Python) exactly.
+void validate_state(const GeometricState& state) {
+    if (state.body.empty()) {
+        throw std::invalid_argument(
+            "body must hold at least the head cell");
+    }
+    if (state.heading < 0 || state.heading > 3) {
+        throw std::invalid_argument("heading must be 0..3, got " +
+                                    std::to_string(state.heading));
+    }
+    for (const Cell cell : state.body) {
+        if (!(0 <= cell.r && cell.r < state.height && 0 <= cell.c &&
+              cell.c < state.width)) {
+            throw std::invalid_argument(
+                "body cell (" + std::to_string(cell.r) + ", " +
+                std::to_string(cell.c) + ") is off the board");
+        }
+    }
+    if (state.food.has_value() &&
+        !(0 <= state.food->r && state.food->r < state.height &&
+          0 <= state.food->c && state.food->c < state.width)) {
+        throw std::invalid_argument(
+            "food cell (" + std::to_string(state.food->r) + ", " +
+            std::to_string(state.food->c) + ") is off the board");
+    }
+}
 
 Cell rotate_cell_cw(Cell cell, int height) {
     return Cell{cell.c, height - 1 - cell.r};
@@ -51,18 +86,20 @@ GeometricState reflect_state_lr(const GeometricState& state) {
     if (state.food.has_value()) {
         food = mirror(*state.food);
     }
-    return GeometricState(std::move(body), (-state.heading) % 4 < 0
-                                               ? (-state.heading) % 4 + 4
-                                               : (-state.heading) % 4,
+    return GeometricState(std::move(body), (4 - state.heading) % 4,
                           food, state.width, state.height);
 }
 
 // (forward, right) components of head-to-cell in the heading frame.
-std::pair<int, int> heading_frame(const GeometricState& state,
-                                  Cell cell) {
+// Differences are computed in int64 so extreme (but validated) board
+// sizes cannot overflow int on the way to the double summary math.
+std::pair<std::int64_t, std::int64_t> heading_frame(
+    const GeometricState& state, Cell cell) {
     const Cell head = state.body.back();
-    const int dr = cell.r - head.r;
-    const int dc = cell.c - head.c;
+    const std::int64_t dr =
+        static_cast<std::int64_t>(cell.r) - head.r;
+    const std::int64_t dc =
+        static_cast<std::int64_t>(cell.c) - head.c;
     const Cell forward = kDirs[static_cast<std::size_t>(state.heading)];
     const Cell right =
         kDirs[static_cast<std::size_t>((state.heading + 1) % 4)];
@@ -80,29 +117,7 @@ GeometricState::GeometricState(std::vector<Cell> body_, int heading_,
       food(food_),
       width(width_),
       height(height_) {
-    if (body.empty()) {
-        throw std::invalid_argument(
-            "body must hold at least the head cell");
-    }
-    if (heading < 0 || heading > 3) {
-        throw std::invalid_argument("heading must be 0..3, got " +
-                                    std::to_string(heading));
-    }
-    for (const Cell cell : body) {
-        if (!(0 <= cell.r && cell.r < height && 0 <= cell.c &&
-              cell.c < width)) {
-            throw std::invalid_argument(
-                "body cell (" + std::to_string(cell.r) + ", " +
-                std::to_string(cell.c) + ") is off the board");
-        }
-    }
-    if (food.has_value() &&
-        !(0 <= food->r && food->r < height && 0 <= food->c &&
-          food->c < width)) {
-        throw std::invalid_argument(
-            "food cell (" + std::to_string(food->r) + ", " +
-            std::to_string(food->c) + ") is off the board");
-    }
+    validate_state(*this);
 }
 
 GeometricState state_from_env(const SnakeEnv& env) {
@@ -113,6 +128,7 @@ GeometricState state_from_env(const SnakeEnv& env) {
 
 GeometricState transform_state(const GeometricState& state,
                                int quarter_turns, bool reflect) {
+    validate_state(state);
     GeometricState out = state;
     const int turns = ((quarter_turns % 4) + 4) % 4;
     for (int i = 0; i < turns; ++i) {
@@ -130,7 +146,11 @@ GeometricState inverse_transform_state(const GeometricState& state,
     if (reflect) {
         return transform_state(state, quarter_turns, true);
     }
-    return transform_state(state, -quarter_turns, false);
+    // Normalize before inverting instead of negating the raw count:
+    // -quarter_turns overflows for INT_MIN, whose normalized turn
+    // count is 0 and whose inverse is itself.
+    const int turns = ((quarter_turns % 4) + 4) % 4;
+    return transform_state(state, (4 - turns) % 4, false);
 }
 
 int rotate_action(int action, int /*quarter_turns*/) {
@@ -161,15 +181,23 @@ int transform_action(int action, int quarter_turns, bool reflect) {
 }
 
 AbsoluteEncoding encode_absolute(const GeometricState& state) {
+    validate_state(state);
     AbsoluteEncoding out;
     out.width = state.width;
     out.height = state.height;
-    out.spatial.assign(
-        static_cast<std::size_t>(4 * state.height * state.width),
-        0.0f);
-    const auto at = [&out, &state](int plane, int r, int c) -> float& {
-        return out.spatial[static_cast<std::size_t>(
-            (plane * state.height + r) * state.width + c)];
+    // Plane size in size_t: 4 * height * width overflows int for
+    // very large (but individually valid) board dimensions.
+    const std::size_t plane_size =
+        static_cast<std::size_t>(state.height) *
+        static_cast<std::size_t>(state.width);
+    out.spatial.assign(4 * plane_size, 0.0f);
+    const auto at = [&out, &state, plane_size](int plane, int r,
+                                                int c) -> float& {
+        return out.spatial[static_cast<std::size_t>(plane) *
+                               plane_size +
+                           static_cast<std::size_t>(r) *
+                               static_cast<std::size_t>(state.width) +
+                           static_cast<std::size_t>(c)];
     };
     const Cell head = state.body.back();
     at(0, head.r, head.c) = 1.0f;
@@ -188,6 +216,18 @@ AbsoluteEncoding encode_absolute(const GeometricState& state) {
 
 std::array<float, kGlobalSummaryDim> global_summary(
     const GeometricState& state) {
+    validate_state(state);
+    // The normalizers are max(width, height) - 1 and
+    // width + height - 2. On a 1x1 board both are zero and the
+    // summary would read NaN where Python raises ZeroDivisionError;
+    // a one-cell-wide board has no meaningful wall or food geometry
+    // either, so refuse any board narrower than 2 on either side.
+    if (state.width < 2 || state.height < 2) {
+        throw std::invalid_argument(
+            "global summary needs a board at least 2x2, got " +
+            std::to_string(state.width) + "x" +
+            std::to_string(state.height));
+    }
     const double scale =
         static_cast<double>(std::max(state.width, state.height) - 1);
     std::array<float, kGlobalSummaryDim> out{};
@@ -196,20 +236,28 @@ std::array<float, kGlobalSummaryDim> global_summary(
     if (state.food.has_value()) {
         const auto [forward, right] =
             heading_frame(state, *state.food);
-        out[0] = static_cast<float>(forward / scale);
-        out[1] = static_cast<float>(right / scale);
+        out[0] = static_cast<float>(
+            static_cast<double>(forward) / scale);
+        out[1] = static_cast<float>(
+            static_cast<double>(right) / scale);
+        const std::int64_t manhattan =
+            std::llabs(static_cast<std::int64_t>(state.food->r) -
+                       head.r) +
+            std::llabs(static_cast<std::int64_t>(state.food->c) -
+                       head.c);
         out[2] = static_cast<float>(
-            static_cast<double>(std::abs(state.food->r - head.r) +
-                                std::abs(state.food->c - head.c)) /
-            static_cast<double>(state.width + state.height - 2));
+            static_cast<double>(manhattan) /
+            (static_cast<double>(state.width) + state.height - 2));
     }
     out[3] = static_cast<float>(
         static_cast<double>(state.body.size()) /
-        static_cast<double>(state.width * state.height));
+        (static_cast<double>(state.width) * state.height));
     const auto [tail_forward, tail_right] =
         heading_frame(state, state.body.front());
-    out[4] = static_cast<float>(tail_forward / scale);
-    out[5] = static_cast<float>(tail_right / scale);
+    out[4] = static_cast<float>(
+        static_cast<double>(tail_forward) / scale);
+    out[5] = static_cast<float>(
+        static_cast<double>(tail_right) / scale);
     // Cells from the head to each wall, in absolute directions first:
     // up, right, down, left; then read them in the heading frame.
     const std::array<int, 4> wall = {head.r, state.width - 1 - head.c,
@@ -234,32 +282,46 @@ EgocentricEncoding encode_egocentric(const GeometricState& state,
             "window must be a positive odd int, got " +
             std::to_string(window));
     }
+    validate_state(state);
     const GeometricState aligned =
-        transform_state(state, (-state.heading) % 4, false);
+        transform_state(state, (4 - state.heading) % 4, false);
     const AbsoluteEncoding planes = encode_absolute(aligned);
     const Cell head = aligned.body.back();
     const int radius = window / 2;
     EgocentricEncoding out;
     out.window = window;
-    out.local.assign(static_cast<std::size_t>(5 * window * window),
-                     0.0f);
-    const auto local_at = [&out, window](int plane, int i,
-                                         int j) -> float& {
-        return out.local[static_cast<std::size_t>(
-            (plane * window + i) * window + j)];
+    // Window and plane sizes in size_t, crop coordinates in int64:
+    // 5 * window * window and head + i - radius overflow int for
+    // very large (but positive odd) windows.
+    const std::size_t window_size =
+        static_cast<std::size_t>(window);
+    out.local.assign(5 * window_size * window_size, 0.0f);
+    const auto local_at = [&out, window_size](int plane, int i,
+                                               int j) -> float& {
+        return out.local[(static_cast<std::size_t>(plane) *
+                              window_size +
+                          static_cast<std::size_t>(i)) *
+                             window_size +
+                         static_cast<std::size_t>(j)];
     };
+    const std::size_t aligned_plane =
+        static_cast<std::size_t>(aligned.height) *
+        static_cast<std::size_t>(aligned.width);
     for (int i = 0; i < window; ++i) {
         for (int j = 0; j < window; ++j) {
-            const int r = head.r + i - radius;
-            const int c = head.c + j - radius;
+            const std::int64_t r =
+                static_cast<std::int64_t>(head.r) + i - radius;
+            const std::int64_t c =
+                static_cast<std::int64_t>(head.c) + j - radius;
             if (0 <= r && r < aligned.height && 0 <= c &&
                 c < aligned.width) {
                 for (int plane = 0; plane < 4; ++plane) {
-                    local_at(plane, i, j) =
-                        planes.spatial[static_cast<std::size_t>(
-                            (plane * aligned.height + r) *
-                                aligned.width +
-                            c)];
+                    local_at(plane, i, j) = planes.spatial
+                        [static_cast<std::size_t>(plane) *
+                             aligned_plane +
+                         static_cast<std::size_t>(r) *
+                             static_cast<std::size_t>(aligned.width) +
+                         static_cast<std::size_t>(c)];
                 }
             } else {
                 local_at(4, i, j) = 1.0f;
@@ -301,9 +363,15 @@ std::vector<AugmentationSample> expand_augmentation(
     const std::string& mode) {
     const auto transforms = augmentation_transforms(mode);
     std::vector<AugmentationSample> expanded;
+    if (samples.size() >
+        expanded.max_size() / transforms.size()) {
+        throw std::length_error(
+            "augmentation expansion exceeds the maximum sample "
+            "count");
+    }
     expanded.reserve(samples.size() * transforms.size());
     for (const AugmentationSample& sample : samples) {
-        for (const auto [quarter_turns, reflect] : transforms) {
+        for (const auto& [quarter_turns, reflect] : transforms) {
             expanded.push_back(AugmentationSample{
                 transform_state(sample.state, quarter_turns, reflect),
                 transform_action(sample.action, quarter_turns, reflect),
