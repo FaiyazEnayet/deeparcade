@@ -27,9 +27,13 @@
 // fresh draw in both frames.
 //
 // Parity is gated on native/tests/transforms_unit_test.cpp, whose
-// expected values come from the Python reference for square and
-// rectangular boards, a filled board (no food), a length-1 snake,
-// every dihedral transform, and the egocentric tensor layout.
+// expected values come from the Python reference for all eight
+// dihedral transforms on square and rectangular boards and on a
+// filled 3x2 board (no food), a length-1 snake, float32-exact
+// global summaries, and the egocentric tensor layout cell for cell.
+// The fields below are public, so every entry point re-validates
+// the state and raises std::invalid_argument on a default-built or
+// mutated state instead of reading past an empty body.
 #ifndef NARCADE_TRANSFORMS_HPP
 #define NARCADE_TRANSFORMS_HPP
 
@@ -56,7 +60,10 @@ inline constexpr int kGlobalSummaryDim = 10;
 // original is never mutated, which is what makes augmentation over a
 // stored transition safe. Construction validates exactly as the
 // Python dataclass does and throws std::invalid_argument (Python
-// ValueError) on the first inconsistency found.
+// ValueError) on the first inconsistency found. The default
+// constructor leaves an empty body; passing such a state (or one
+// mutated after construction) to any function below raises the same
+// std::invalid_argument rather than invoking undefined behavior.
 struct GeometricState {
     std::vector<Cell> body;
     int heading = 1;
@@ -84,7 +91,8 @@ GeometricState state_from_env(const SnakeEnv& env);
 // the cells, so the vacancy schedule and every count derived from
 // them are preserved exactly. The transform is reversible: see
 // inverse_transform_state. Quarter turns wrap modulo 4, including
-// negative counts, exactly as Python's range(quarter_turns % 4).
+// negative counts and INT_MIN, exactly as Python's
+// range(quarter_turns % 4).
 GeometricState transform_state(const GeometricState& state,
                                int quarter_turns = 0,
                                bool reflect = false);
@@ -130,6 +138,10 @@ AbsoluteEncoding encode_absolute(const GeometricState& state);
 // left, right and behind the head in the heading frame. A filled
 // board has no food; its food components read zero. Signed lateral
 // components flip under reflection, matching the left/right swap.
+// Throws std::invalid_argument when either board side is below 2:
+// the normalizers vanish on a 1x1 board (Python raises
+// ZeroDivisionError there) and a one-cell-wide board has no wall
+// or food geometry to summarize.
 std::array<float, kGlobalSummaryDim> global_summary(
     const GeometricState& state);
 
@@ -144,7 +156,8 @@ std::array<float, kGlobalSummaryDim> global_summary(
 // absolute heading gives the identical tensor and summary; a
 // mirrored situation gives the mirrored tensor with signed summary
 // components flipped. Throws std::invalid_argument unless `window`
-// is a positive odd integer.
+// is a positive odd integer, and on boards below 2x2 through the
+// embedded global summary.
 struct EgocentricEncoding {
     std::vector<float> local;
     std::array<float, kGlobalSummaryDim> summary{};
