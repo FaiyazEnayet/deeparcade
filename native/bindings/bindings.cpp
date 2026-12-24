@@ -33,6 +33,7 @@
 #include <deque>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -44,6 +45,7 @@
 #include "narcade/qlearn.hpp"
 #include "narcade/rng.hpp"
 #include "narcade/snake.hpp"
+#include "narcade/transforms.hpp"
 
 namespace py = pybind11;
 
@@ -140,6 +142,75 @@ int mcts_search(MCTSPlayer& player, const py::object& env,
 
 }  // namespace
 
+
+// GeometricState conversion for the transforms bindings: a state
+// crosses the boundary as (body, heading, food, width, height),
+// where body is a sequence of (row, col) pairs and food is a pair
+// or None, matching narcade.transforms.GeometricState fields.
+GeometricState geometric_state_from_py(
+    const std::vector<std::pair<int, int>>& body, int heading,
+    const std::optional<std::pair<int, int>>& food, int width,
+    int height) {
+    std::vector<Cell> cells;
+    cells.reserve(body.size());
+    for (const auto& cell : body) {
+        cells.push_back(Cell{cell.first, cell.second});
+    }
+    std::optional<Cell> food_cell;
+    if (food.has_value()) {
+        food_cell = Cell{food->first, food->second};
+    }
+    return GeometricState(std::move(cells), heading, food_cell, width,
+                          height);
+}
+
+py::tuple geometric_state_to_py(const GeometricState& state) {
+    py::list body;
+    for (const Cell cell : state.body) {
+        body.append(cell_tuple(cell));
+    }
+    py::object food = state.food.has_value()
+                          ? py::object(cell_tuple(*state.food))
+                          : py::object(py::none());
+    return py::make_tuple(body, state.heading, food, state.width,
+                          state.height);
+}
+
+// One augmentation sample crosses as (state, action, group_id),
+// where state is the (body, heading, food, width, height) tuple
+// above, matching the Python (GeometricState, action, group_id)
+// triples expand_augmentation and assert_no_group_leakage take.
+using GeometricStateTuple =
+    std::tuple<std::vector<std::pair<int, int>>, int,
+               std::optional<std::pair<int, int>>, int, int>;
+using AugmentationSampleTuple =
+    std::tuple<GeometricStateTuple, int, std::string>;
+
+std::vector<AugmentationSample> augmentation_samples_from_py(
+    const std::vector<AugmentationSampleTuple>& samples) {
+    std::vector<AugmentationSample> out;
+    out.reserve(samples.size());
+    for (const auto& [state, action, group_id] : samples) {
+        const auto& [body, heading, food, width, height] = state;
+        out.push_back(AugmentationSample{
+            geometric_state_from_py(body, heading, food, width,
+                                    height),
+            action, group_id});
+    }
+    return out;
+}
+
+py::list augmentation_samples_to_py(
+    const std::vector<AugmentationSample>& samples) {
+    py::list out;
+    for (const AugmentationSample& sample : samples) {
+        out.append(py::make_tuple(
+            geometric_state_to_py(sample.state), sample.action,
+            sample.group_id));
+    }
+    return out;
+}
+
 PYBIND11_MODULE(narcade_native, m) {
     m.doc() = "Native DeepArcade core (C++20) exposed via pybind11. "
               "Thin bindings over the fixture-verified implementations "
@@ -233,4 +304,94 @@ PYBIND11_MODULE(narcade_native, m) {
              py::arg("walls") = py::none())
         .def("act", &mcts_search, py::arg("env"),
              py::arg("walls") = py::none());
+
+    // Geometric transforms (narcade.transforms port): dihedral
+    // state/action transforms, egocentric encoding with its global
+    // summary, and symmetry augmentation with the leakage guard.
+    m.def("transform_geometric_state",
+          [](const std::vector<std::pair<int, int>>& body, int heading,
+             const std::optional<std::pair<int, int>>& food, int width,
+             int height, int quarter_turns, bool reflect) {
+              return geometric_state_to_py(transform_state(
+                  geometric_state_from_py(body, heading, food, width,
+                                          height),
+                  quarter_turns, reflect));
+          },
+          py::arg("body"), py::arg("heading"), py::arg("food"),
+          py::arg("width") = 12, py::arg("height") = 12,
+          py::arg("quarter_turns") = 0, py::arg("reflect") = false);
+    m.def("transform_action", &transform_action, py::arg("action"),
+          py::arg("quarter_turns") = 0, py::arg("reflect") = false);
+    m.def("global_summary",
+          [](const std::vector<std::pair<int, int>>& body, int heading,
+             const std::optional<std::pair<int, int>>& food, int width,
+             int height) {
+              const auto summary = global_summary(
+                  geometric_state_from_py(body, heading, food, width,
+                                          height));
+              return std::vector<float>(summary.begin(),
+                                        summary.end());
+          },
+          py::arg("body"), py::arg("heading"), py::arg("food"),
+          py::arg("width") = 12, py::arg("height") = 12);
+    m.def("encode_egocentric",
+          [](const std::vector<std::pair<int, int>>& body, int heading,
+             const std::optional<std::pair<int, int>>& food, int width,
+             int height, int window) {
+              const EgocentricEncoding encoding = encode_egocentric(
+                  geometric_state_from_py(body, heading, food, width,
+                                          height),
+                  window);
+              return py::make_tuple(
+                  encoding.local,
+                  std::vector<float>(encoding.summary.begin(),
+                                     encoding.summary.end()),
+                  encoding.window);
+          },
+          py::arg("body"), py::arg("heading"), py::arg("food"),
+          py::arg("width") = 12, py::arg("height") = 12,
+          py::arg("window") = kEgocentricWindow);
+    m.def("inverse_transform_geometric_state",
+          [](const std::vector<std::pair<int, int>>& body, int heading,
+             const std::optional<std::pair<int, int>>& food, int width,
+             int height, int quarter_turns, bool reflect) {
+              return geometric_state_to_py(inverse_transform_state(
+                  geometric_state_from_py(body, heading, food, width,
+                                          height),
+                  quarter_turns, reflect));
+          },
+          py::arg("body"), py::arg("heading"), py::arg("food"),
+          py::arg("width") = 12, py::arg("height") = 12,
+          py::arg("quarter_turns") = 0, py::arg("reflect") = false);
+    m.def("encode_absolute",
+          [](const std::vector<std::pair<int, int>>& body, int heading,
+             const std::optional<std::pair<int, int>>& food, int width,
+             int height) {
+              const AbsoluteEncoding encoding = encode_absolute(
+                  geometric_state_from_py(body, heading, food, width,
+                                          height));
+              return py::make_tuple(
+                  encoding.spatial,
+                  std::vector<float>(encoding.heading.begin(),
+                                     encoding.heading.end()),
+                  encoding.width, encoding.height);
+          },
+          py::arg("body"), py::arg("heading"), py::arg("food"),
+          py::arg("width") = 12, py::arg("height") = 12);
+    m.def("expand_augmentation",
+          [](const std::vector<AugmentationSampleTuple>& samples,
+             const std::string& mode) {
+              return augmentation_samples_to_py(expand_augmentation(
+                  augmentation_samples_from_py(samples), mode));
+          },
+          py::arg("samples"), py::arg("mode"));
+    m.def("assert_no_group_leakage",
+          [](const std::vector<AugmentationSampleTuple>& train_samples,
+             const std::vector<AugmentationSampleTuple>&
+                 held_out_samples) {
+              assert_no_group_leakage(
+                  augmentation_samples_from_py(train_samples),
+                  augmentation_samples_from_py(held_out_samples));
+          },
+          py::arg("train_samples"), py::arg("held_out_samples"));
 }

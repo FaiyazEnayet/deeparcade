@@ -418,3 +418,29 @@ target_link_libraries(risk_labels_unit_test PRIVATE narcade_risk_labels)
 target_compile_options(risk_labels_unit_test PRIVATE -Wall -Wextra)
 
 add_test(NAME risk_labels_unit COMMAND risk_labels_unit_test)
+
+# --- Native geometric transforms -------------------------------------
+# C++20 port of src/narcade/transforms.py: dihedral state/action
+# transforms, absolute and egocentric encodings, the global summary,
+# symmetry augmentation expansion and the group-leakage guard.
+# Study and augmentation tooling only; nothing activates by default
+# and the Python module stays the reference. Parity is gated on
+# frozen Python-reference values in the unit test; no Python needed
+# at test time. When the pybind11 extension is built, the same
+# library is linked into it so Python callers can opt in.
+add_library(narcade_transforms src/transforms.cpp)
+target_include_directories(narcade_transforms PUBLIC include)
+target_link_libraries(narcade_transforms PUBLIC narcade_snake)
+target_compile_options(narcade_transforms PRIVATE -Wall -Wextra)
+
+add_executable(transforms_unit_test tests/transforms_unit_test.cpp)
+target_link_libraries(transforms_unit_test PRIVATE narcade_transforms)
+target_compile_options(transforms_unit_test PRIVATE -Wall -Wextra)
+
+add_test(NAME transforms_unit COMMAND transforms_unit_test)
+
+if(TARGET narcade_native)
+  set_target_properties(narcade_transforms
+                        PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(narcade_native PRIVATE narcade_transforms)
+endif()
