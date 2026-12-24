@@ -469,3 +469,30 @@ if(TARGET narcade_native)
                         PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_link_libraries(narcade_native PRIVATE narcade_replay)
 endif()
+
+# --- Native split registry and episode keys --------------------------
+# C++20 port of src/narcade/experiment_seeds.py minus manifest file
+# IO: SHA-256 key derivation with namespace and domain separation,
+# episode keys, the split-use protocol gate, and the allocation
+# overlap guard, so a native runner derives exactly the keys the
+# Python registry derives. Parity is gated on frozen
+# Python-reference keys across all namespaces and domains.
+add_library(narcade_experiment_seeds src/experiment_seeds.cpp)
+target_include_directories(narcade_experiment_seeds PUBLIC include)
+target_compile_options(narcade_experiment_seeds PRIVATE -Wall -Wextra)
+
+add_executable(experiment_seeds_unit_test
+               tests/experiment_seeds_unit_test.cpp)
+target_link_libraries(experiment_seeds_unit_test
+                      PRIVATE narcade_experiment_seeds)
+target_compile_options(experiment_seeds_unit_test
+                       PRIVATE -Wall -Wextra)
+
+add_test(NAME experiment_seeds_unit COMMAND experiment_seeds_unit_test)
+
+if(TARGET narcade_native)
+  set_target_properties(narcade_experiment_seeds
+                        PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(narcade_native
+                        PRIVATE narcade_experiment_seeds)
+endif()
