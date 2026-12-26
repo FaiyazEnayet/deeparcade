@@ -49,6 +49,7 @@
 #include "narcade/rng.hpp"
 #include "narcade/snake.hpp"
 #include "narcade/transforms.hpp"
+#include "narcade/value_search.hpp"
 
 namespace py = pybind11;
 
@@ -141,6 +142,33 @@ MctsWalls parse_walls(const py::object& walls) {
 int mcts_search(MCTSPlayer& player, const py::object& env,
                 const py::object& walls) {
     return player.search(snapshot_state(env), parse_walls(walls));
+}
+
+// Adapt a Python value_fn(body, food, heading, walls, width,
+// height) to the native ValueFunction: body crosses as a tuple of
+// (row, col) tuples and walls as a frozenset, the shapes the
+// Python value_search players pass.
+ValueFunction value_function_from_py(const py::function& value_fn) {
+    return [value_fn](const std::vector<Cell>& body, Cell food,
+                      int heading, const MctsWalls& walls, int width,
+                      int height) {
+        py::tuple body_tuple(static_cast<py::ssize_t>(body.size()));
+        py::ssize_t i = 0;
+        for (const Cell& cell : body) {
+            body_tuple[i++] = cell_tuple(cell);
+        }
+        py::set wall_set;
+        for (const std::int64_t key : walls) {
+            const int r = static_cast<int>(key >> 32);
+            const int c = static_cast<int>(
+                static_cast<std::uint32_t>(key));
+            wall_set.add(cell_tuple(Cell{r, c}));
+        }
+        const py::object result = value_fn(
+            body_tuple, cell_tuple(food), heading,
+            py::frozenset(wall_set), width, height);
+        return py::cast<double>(result);
+    };
 }
 
 }  // namespace
@@ -566,6 +594,99 @@ PYBIND11_MODULE(narcade_native, m) {
                   augmentation_samples_from_py(samples), mode));
           },
           py::arg("samples"), py::arg("mode"));
+    // Value-guided search remainder (narcade.value_search port):
+    // the value-only and hybrid arm players over a Python
+    // value_fn, plus the compute budget and ledger they are
+    // judged under. Nothing activates by default; the Python
+    // players remain the reference.
+    m.def("value_percentile", &value_percentile, py::arg("values"),
+          py::arg("q"));
+    m.def("clip_value", &clip_value, py::arg("value"));
+    py::class_<ComputeBudget>(m, "ComputeBudget")
+        .def(py::init<std::int64_t, double, std::int64_t>(),
+             py::arg("simulator_calls"),
+             py::arg("wall_seconds") = kWallSecondsCeiling,
+             py::arg("rollout_steps") = kFixedRolloutSteps)
+        .def_readonly("simulator_calls",
+                      &ComputeBudget::simulator_calls)
+        .def_readonly("wall_seconds", &ComputeBudget::wall_seconds)
+        .def_readonly("rollout_steps",
+                      &ComputeBudget::rollout_steps);
+    m.def("require_matched_budgets",
+          [](const std::map<std::string, ComputeBudget>& budgets) {
+              return require_matched_budgets(budgets);
+          },
+          py::arg("budgets"));
+    py::class_<ComputeLedger>(m, "ComputeLedger")
+        .def(py::init<>())
+        .def("record_decision", &ComputeLedger::record_decision,
+             py::arg("simulator_calls") = 0,
+             py::arg("value_evaluations") = 0)
+        .def("check_decision", &ComputeLedger::check_decision,
+             py::arg("budget"), py::arg("simulator_calls"),
+             py::arg("elapsed_seconds"))
+        .def_readonly("simulator_calls",
+                      &ComputeLedger::simulator_calls)
+        .def_readonly("value_evaluations",
+                      &ComputeLedger::value_evaluations)
+        .def_readonly("decisions", &ComputeLedger::decisions)
+        .def_property_readonly(
+            "simulator_calls_per_decision",
+            &ComputeLedger::simulator_calls_per_decision)
+        .def_property_readonly(
+            "value_evaluations_per_decision",
+            &ComputeLedger::value_evaluations_per_decision);
+    py::class_<ValueOnlyPlayer>(m, "ValueOnlyPlayer")
+        .def(py::init([](const py::function& value_fn,
+                         std::int64_t seed) {
+                 return ValueOnlyPlayer(
+                     value_function_from_py(value_fn), seed);
+             }),
+             py::arg("value_fn"), py::arg("seed") = 0)
+        .def("action_values",
+             [](ValueOnlyPlayer& player, const py::object& env,
+                const py::object& walls) {
+                 const std::array<double, 3> scores =
+                     player.action_values(snapshot_state(env),
+                                          parse_walls(walls));
+                 py::dict out;
+                 out[py::int_(0)] = scores[0];
+                 out[py::int_(1)] = scores[1];
+                 out[py::int_(2)] = scores[2];
+                 return out;
+             },
+             py::arg("env"), py::arg("walls") = py::none())
+        .def("act",
+             [](ValueOnlyPlayer& player, const py::object& env,
+                const py::object& walls) {
+                 return player.act(snapshot_state(env),
+                                   parse_walls(walls));
+             },
+             py::arg("env"), py::arg("walls") = py::none())
+        .def_property_readonly(
+            "last_value_evaluations",
+            &ValueOnlyPlayer::last_value_evaluations);
+    py::class_<HybridPlayer>(m, "HybridPlayer")
+        .def(py::init([](std::int64_t simulations,
+                         const py::function& value_fn,
+                         std::int64_t seed, double c) {
+                 return HybridPlayer(
+                     simulations, value_function_from_py(value_fn),
+                     seed, c);
+             }),
+             py::arg("simulations"), py::arg("value_fn"),
+             py::arg("seed") = 0, py::arg("c") = 1.0)
+        .def("act",
+             [](HybridPlayer& player, const py::object& env,
+                const py::object& walls) {
+                 return player.act(snapshot_state(env),
+                                   parse_walls(walls));
+             },
+             py::arg("env"), py::arg("walls") = py::none())
+        .def_property_readonly(
+            "last_value_evaluations",
+            &HybridPlayer::last_value_evaluations);
+
     m.def("assert_no_group_leakage",
           [](const std::vector<AugmentationSampleTuple>& train_samples,
              const std::vector<AugmentationSampleTuple>&

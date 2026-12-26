@@ -3,8 +3,9 @@
 // SearchState validation, fixture_states, oracle_action_values,
 // oracle_value, oracle_best_actions, clip_value and
 // discounted_returns_to_go. The study contract, manifests, ablation
-// documents and the value-guided players stay in Python; this module
-// is the exact-recursion ground truth those studies are judged
+// documents and the value-guided players are ported in
+// value_search.hpp; this module is the exact-recursion ground
+// truth those studies are judged
 // against, so it is the piece a native caller needs when checking a
 // learned estimator or a search arm without a Python process.
 //
