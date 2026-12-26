@@ -389,7 +389,8 @@ endif()
 # SearchState validation, fixture states, exact discounted-return
 # recursion over the food-respawn chance node, clip_value and
 # discounted returns. The study contract, manifests and value-guided
-# players stay in Python. Parity is gated on frozen Python-reference
+# players are ported below as narcade_value_search. Parity is gated
+# on frozen Python-reference
 # values in the unit test; no Python needed at test time.
 add_library(narcade_value_oracle src/value_oracle.cpp)
 target_include_directories(narcade_value_oracle PUBLIC include)
@@ -524,4 +525,34 @@ if(TARGET narcade_native)
                         PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_link_libraries(narcade_native
                         PRIVATE narcade_planning_tradeoff)
+endif()
+
+# --- Native value-guided search remainder ------------------------------
+# C++20 port of the remainder of src/narcade/value_search.py after
+# the exact value oracle above: compute budgets and ledger, frozen
+# manifest validation, the R-08 ablation contract, the baseline
+# document, the value-only and hybrid arm players (the hybrid runs
+# on the native MCTS leaf-evaluator hook, default off), and the
+# ablation document with recomputed summaries and paired
+# differences. Documents cross as typed structs, so JSON file IO
+# and estimator training stay in Python; nothing activates by
+# default. Parity is gated on frozen Python-reference values in
+# the unit test; no Python needed at test time.
+add_library(narcade_value_search src/value_search.cpp)
+target_include_directories(narcade_value_search PUBLIC include)
+target_link_libraries(narcade_value_search PUBLIC narcade_mcts
+                      narcade_value_oracle)
+target_compile_options(narcade_value_search PRIVATE -Wall -Wextra)
+
+add_executable(value_search_unit_test tests/value_search_unit_test.cpp)
+target_link_libraries(value_search_unit_test
+                      PRIVATE narcade_value_search)
+target_compile_options(value_search_unit_test PRIVATE -Wall -Wextra)
+
+add_test(NAME value_search_unit COMMAND value_search_unit_test)
+
+if(TARGET narcade_native)
+  set_target_properties(narcade_value_search narcade_value_oracle
+                        PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(narcade_native PRIVATE narcade_value_search)
 endif()

@@ -97,10 +97,32 @@ int uct(const Node& node, double c) {
 
 MCTSPlayer::MCTSPlayer(int simulations, int rollout_steps, double c,
                        std::int64_t seed)
+    : MCTSPlayer(simulations, rollout_steps, c, seed,
+                 MctsLeafEvaluator{}) {}
+
+MCTSPlayer::MCTSPlayer(int simulations, int rollout_steps, double c,
+                       std::int64_t seed,
+                       MctsLeafEvaluator leaf_evaluator)
     : simulations_(simulations),
       rollout_steps_(rollout_steps),
       c_(c),
-      rng_(seed) {}
+      rng_(seed),
+      leaf_evaluator_(std::move(leaf_evaluator)) {
+    // Python validates the core search parameters at construction
+    // so a recorded search always ran the search it claims.
+    if (simulations_ < 1) {
+        throw std::invalid_argument(
+            "simulations must be an int >= 1");
+    }
+    if (rollout_steps_ < 1) {
+        throw std::invalid_argument(
+            "rollout_steps must be an int >= 1");
+    }
+    if (!std::isfinite(c_) || c_ < 0.0) {
+        throw std::invalid_argument(
+            "c must be a finite number >= 0");
+    }
+}
 
 // _step_state (mcts.py): death is checked before the win and the
 // timeout, and the win before the timeout, in Python's order. The
@@ -249,6 +271,7 @@ MctsSearchResult MCTSPlayer::search_with_stats(const MctsState& state,
 
     Node root(nullptr, -1);
     constexpr double gamma = 0.95;
+    std::int64_t leaf_evaluations = 0;
     for (int sim = 0; sim < simulations_; ++sim) {
         // --- selection ---
         // Every simulation replays from the root state, so the step
@@ -309,8 +332,23 @@ MctsSearchResult MCTSPlayer::search_with_stats(const MctsState& state,
         }
         // --- simulation ---
         double value = 0.0;
-        if (dead || outcome == Outcome::kTimeout) {
+        if (dead || outcome == Outcome::kTimeout ||
+            (outcome == Outcome::kWin && leaf_evaluator_)) {
+            // A win has no future food to value, so learned leaf
+            // scoring stops at the path value. The rollout path
+            // keeps its historical sentinel behavior (and RNG draw
+            // pattern) exactly as recorded.
             value = path_value;
+        } else if (leaf_evaluator_) {
+            leaf_evaluations += 1;
+            const double leaf_value =
+                leaf_evaluator_(body, food, heading, walls, w, h);
+            if (!std::isfinite(leaf_value)) {
+                throw std::invalid_argument(
+                    "leaf_evaluator returned a non-finite value; "
+                    "predictions must be finite");
+            }
+            value = path_value + disc * leaf_value;
         } else {
             // A win inside the tree keeps the historical no-food
             // sentinel, so the rollout runs exactly as it always has
@@ -325,6 +363,8 @@ MctsSearchResult MCTSPlayer::search_with_stats(const MctsState& state,
             n->value += value;
         }
     }
+
+    last_leaf_evaluations_ = leaf_evaluations;
 
     // Most-visited root child wins (mcts.py lines 200-206).
     MctsSearchResult result;

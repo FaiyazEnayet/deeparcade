@@ -13,6 +13,7 @@
 #define NARCADE_MCTS_HPP
 
 #include <cstdint>
+#include <functional>
 #include <unordered_set>
 #include <vector>
 
@@ -64,14 +65,39 @@ struct MctsSearchResult {
     std::vector<MctsRootChild> root_children;
 };
 
+// Optional learned leaf evaluation (R-08, Python leaf_evaluator):
+// scores a live leaf state in discounted future food units instead
+// of a greedy rollout. The default empty evaluator keeps the
+// shipped search exactly as it was, RNG stream included: it is
+// never called and no extra draw is made.
+using MctsLeafEvaluator = std::function<double(
+    const std::vector<Cell>& body, Cell food, int heading,
+    const MctsWalls& walls, int width, int height)>;
+
 class MCTSPlayer {
 public:
     // Mirrors MCTSPlayer(simulations=300, rollout_steps=100, c=1.0,
     // seed=...). The single PythonRandom is shared by selection,
     // expansion, and rollouts, and across search() calls (the Python
-    // RNG lifecycle); it is never reseeded per call.
+    // RNG lifecycle); it is never reseeded per call. Construction
+    // validates as Python does: simulations and rollout_steps at
+    // least 1, c finite and at least 0.
     MCTSPlayer(int simulations, int rollout_steps, double c,
                std::int64_t seed);
+    // The same player with a learned leaf evaluator (Python
+    // leaf_evaluator=...). A win inside the tree then stops at the
+    // path value instead of running the historical sentinel
+    // rollout, exactly as Python does when the hook is set.
+    MCTSPlayer(int simulations, int rollout_steps, double c,
+               std::int64_t seed, MctsLeafEvaluator leaf_evaluator);
+
+    // Evaluator calls in the most recent search (Python
+    // last_leaf_evaluations), so a compute ledger can report them
+    // separately from simulator calls. Always 0 without a leaf
+    // evaluator.
+    std::int64_t last_leaf_evaluations() const {
+        return last_leaf_evaluations_;
+    }
 
     // Best relative action from the given state (Python search()).
     int search(const MctsState& state, const MctsWalls& walls);
@@ -115,6 +141,8 @@ private:
     int rollout_steps_;
     double c_;
     PythonRandom rng_;
+    MctsLeafEvaluator leaf_evaluator_;
+    std::int64_t last_leaf_evaluations_ = 0;
 };
 
 }  // namespace narcade
