@@ -556,3 +556,37 @@ if(TARGET narcade_native)
                         PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_link_libraries(narcade_native PRIVATE narcade_value_search)
 endif()
+
+# --- Native frozen value estimator inference -------------------------
+# C++20 port of the inference half of src/narcade/value_estimator.py:
+# the quantized age-encoder state encoding, the ValueNet forward
+# pass, checkpoint validation over a typed document, and the
+# FrozenValueEstimator callable. This is the R-08 hybrid arm's
+# leaf-evaluation hot path, so the estimator plugs into the native
+# value-guided players with no Python call per leaf. Training,
+# trajectory generation and checkpoint JSON file IO (including the
+# weights SHA-256 recomputation) stay in Python; nothing activates
+# by default. Parity is gated on frozen Python-reference values in
+# the unit test, and on the committed frozen checkpoint through
+# the pybind11 binding in tests/test_native_backend.py.
+add_library(narcade_value_estimator src/value_estimator.cpp)
+target_include_directories(narcade_value_estimator PUBLIC include)
+target_link_libraries(narcade_value_estimator PUBLIC narcade_mcts
+                      narcade_value_oracle)
+target_compile_options(narcade_value_estimator PRIVATE -Wall -Wextra)
+
+add_executable(value_estimator_unit_test
+               tests/value_estimator_unit_test.cpp)
+target_link_libraries(value_estimator_unit_test
+                      PRIVATE narcade_value_estimator
+                      narcade_value_search)
+target_compile_options(value_estimator_unit_test PRIVATE -Wall -Wextra)
+
+add_test(NAME value_estimator_unit COMMAND value_estimator_unit_test)
+
+if(TARGET narcade_native)
+  set_target_properties(narcade_value_estimator
+                        PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(narcade_native
+                        PRIVATE narcade_value_estimator)
+endif()
