@@ -200,3 +200,67 @@ def test_native_mcts_matches_python_near_step_limit(monkeypatch):
         assert native.MCTSPlayer(80, 100, 1.0, seed).search(env) == expected
         adapter = optional_backend.MCTSPlayer(simulations=80, seed=seed)
         assert adapter.search(env) == expected
+
+
+@requires_native
+def test_native_frozen_value_estimator_matches_python():
+    """Native leaf evaluation over the committed frozen checkpoint.
+
+    The document is validated by the Python validator first (that
+    is where the weights SHA-256 is recomputed), then the native
+    estimator must reproduce the Python FrozenValueEstimator's
+    clipped predictions and the quantized age encoding, and refuse
+    a structurally tampered document.
+    """
+    import copy
+    import json
+
+    pytest.importorskip("torch")
+    from narcade.value_estimator import (
+        FrozenValueEstimator,
+        encode_value_state,
+        validate_value_checkpoint,
+    )
+
+    with open(os.path.join(ROOT, "runs",
+                           "r08_value_estimator_weights.json"),
+              encoding="utf-8") as handle:
+        doc = json.load(handle)
+    validate_value_checkpoint(doc)
+    reference = FrozenValueEstimator(doc)
+    estimator = native.FrozenValueEstimator(doc)
+    assert estimator.weights_sha256 == doc["weights_sha256"]
+
+    states = [
+        ([(6, 4), (6, 5), (6, 6)], (6, 9), 1),
+        ([(2, 2), (2, 3), (2, 4), (2, 5), (2, 6), (3, 6), (4, 6),
+          (4, 5), (4, 4), (4, 3), (4, 2), (5, 2), (6, 2), (6, 3),
+          (6, 4), (6, 5), (6, 6), (6, 7), (5, 7), (5, 8)], (9, 9), 0),
+        ([(0, 0)], (11, 11), 2),
+        ([(11, 9), (11, 10), (11, 11)], (0, 0), 3),
+    ]
+    for body, food, heading in states:
+        spatial, heading_one_hot = encode_value_state(
+            tuple(body), food, heading)
+        native_spatial, native_heading = native.encode_value_state(
+            body, food, heading)
+        assert native_spatial == [int(v) for v in spatial.reshape(-1)]
+        assert native_heading == [float(v) for v in heading_one_hot]
+        expected = reference(tuple(body), food, heading,
+                             frozenset(), 12, 12)
+        got = estimator(body, food, heading, frozenset(), 12, 12)
+        assert abs(got - expected) < 1e-5
+
+    body, food, heading = states[0]
+    assert estimator(body, None, heading, frozenset(), 12, 12) == 0.0
+    with pytest.raises(ValueError):
+        estimator(body, food, heading, frozenset(), 10, 12)
+
+    tampered = copy.deepcopy(doc)
+    tampered["layers"][0]["values"][0][0][0][0] = float("nan")
+    with pytest.raises(ValueError):
+        native.FrozenValueEstimator(tampered)
+    tampered = copy.deepcopy(doc)
+    tampered["config"]["encoder_variant"] = "base"
+    with pytest.raises(ValueError):
+        native.FrozenValueEstimator(tampered)

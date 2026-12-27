@@ -49,6 +49,7 @@
 #include "narcade/rng.hpp"
 #include "narcade/snake.hpp"
 #include "narcade/transforms.hpp"
+#include "narcade/value_estimator.hpp"
 #include "narcade/value_search.hpp"
 
 namespace py = pybind11;
@@ -169,6 +170,108 @@ ValueFunction value_function_from_py(const py::function& value_fn) {
             py::frozenset(wall_set), width, height);
         return py::cast<double>(result);
     };
+}
+
+
+// Frozen value estimator checkpoint document conversion: the
+// Python document dict crosses as the typed ValueCheckpoint. The
+// caller validates the document first with
+// narcade.value_estimator.validate_value_checkpoint, which
+// recomputes the weights SHA-256 over the canonical layers
+// payload; the native validator then re-checks the structure,
+// shapes and finiteness before any weight is stored. Nested
+// layer values flatten row-major, with the nested shape checked
+// against the declared shape at every level, so a ragged
+// document refuses here exactly as the Python validator's
+// shape check refuses it.
+void flatten_layer_values(const py::handle& values,
+                          const std::vector<std::int64_t>& shape,
+                          std::size_t depth,
+                          std::vector<double>& out,
+                          const std::string& name) {
+    if (depth == shape.size()) {
+        if (py::isinstance<py::bool_>(values) ||
+            (!py::isinstance<py::int_>(values) &&
+             !py::isinstance<py::float_>(values))) {
+            throw ValueEstimatorError(
+                "layer '" + name + "' shape or values are invalid");
+        }
+        out.push_back(py::cast<double>(values));
+        return;
+    }
+    if (!py::isinstance<py::list>(values) ||
+        static_cast<std::int64_t>(py::len(values)) != shape[depth]) {
+        throw ValueEstimatorError(
+            "layer '" + name + "' shape or values are invalid");
+    }
+    for (const py::handle item : py::cast<py::list>(values)) {
+        flatten_layer_values(item, shape, depth + 1, out, name);
+    }
+}
+
+template <typename T>
+T checkpoint_field(const py::dict& doc, const char* key) {
+    if (!doc.contains(key)) {
+        throw ValueEstimatorError(
+            std::string("value checkpoint is missing '") + key + "'");
+    }
+    return py::cast<T>(doc[key]);
+}
+
+ValueCheckpoint value_checkpoint_from_py(const py::dict& doc) {
+    ValueCheckpoint checkpoint;
+    checkpoint.schema_version =
+        checkpoint_field<std::int64_t>(doc, "schema_version");
+    checkpoint.kind = checkpoint_field<std::string>(doc, "kind");
+    checkpoint.label = checkpoint_field<std::string>(doc, "label");
+    checkpoint.value_units =
+        checkpoint_field<std::string>(doc, "value_units");
+    checkpoint.gamma = checkpoint_field<double>(doc, "gamma");
+    const py::dict config =
+        checkpoint_field<py::dict>(doc, "config");
+    checkpoint.encoder_variant =
+        checkpoint_field<std::string>(config, "encoder_variant");
+    checkpoint.channels =
+        checkpoint_field<std::vector<int>>(config, "channels");
+    checkpoint.pool_size =
+        checkpoint_field<int>(config, "pool_size");
+    checkpoint.hidden = checkpoint_field<int>(config, "hidden");
+    checkpoint.weights_sha256 =
+        checkpoint_field<std::string>(doc, "weights_sha256");
+    const py::list layers =
+        checkpoint_field<py::list>(doc, "layers");
+    for (const py::handle item : layers) {
+        if (!py::isinstance<py::dict>(item)) {
+            throw ValueEstimatorError(
+                "value checkpoint layers must be objects");
+        }
+        const py::dict layer_doc = py::cast<py::dict>(item);
+        if (py::len(layer_doc) != 3 || !layer_doc.contains("name") ||
+            !layer_doc.contains("shape") ||
+            !layer_doc.contains("values")) {
+            throw ValueEstimatorError(
+                "each value checkpoint layer must hold exactly "
+                "keys 'name', 'shape', 'values'");
+        }
+        ValueLayer layer;
+        layer.name = py::cast<std::string>(layer_doc["name"]);
+        layer.shape =
+            py::cast<std::vector<std::int64_t>>(layer_doc["shape"]);
+        flatten_layer_values(layer_doc["values"], layer.shape, 0,
+                             layer.values, layer.name);
+        checkpoint.layers.push_back(std::move(layer));
+    }
+    return checkpoint;
+}
+
+std::vector<Cell> cells_from_py(
+    const std::vector<std::pair<int, int>>& body) {
+    std::vector<Cell> cells;
+    cells.reserve(body.size());
+    for (const auto& cell : body) {
+        cells.push_back(Cell{cell.first, cell.second});
+    }
+    return cells;
 }
 
 }  // namespace
@@ -686,6 +789,56 @@ PYBIND11_MODULE(narcade_native, m) {
         .def_property_readonly(
             "last_value_evaluations",
             &HybridPlayer::last_value_evaluations);
+
+
+    // Frozen value estimator inference (narcade.value_estimator
+    // port): the quantized age encoding and the estimator
+    // callable over a validated checkpoint document. The caller
+    // validates the document with the Python
+    // validate_value_checkpoint first (that is where the weights
+    // hash is recomputed); construction re-validates the typed
+    // document natively. Nothing activates by default.
+    m.def("encode_value_state",
+          [](const std::vector<std::pair<int, int>>& body,
+             const std::optional<std::pair<int, int>>& food,
+             int heading) {
+              std::optional<Cell> food_cell;
+              if (food.has_value()) {
+                  food_cell = Cell{food->first, food->second};
+              }
+              const ValueEncoding encoding = encode_value_state(
+                  cells_from_py(body), food_cell, heading);
+              return py::make_tuple(
+                  std::vector<int>(encoding.spatial.begin(),
+                                   encoding.spatial.end()),
+                  std::vector<float>(encoding.heading.begin(),
+                                     encoding.heading.end()));
+          },
+          py::arg("body"), py::arg("food"), py::arg("heading"));
+    py::class_<FrozenValueEstimator>(m, "FrozenValueEstimator")
+        .def(py::init([](const py::dict& doc) {
+                 return FrozenValueEstimator(
+                     value_checkpoint_from_py(doc));
+             }),
+             py::arg("checkpoint"))
+        .def("__call__",
+             [](const FrozenValueEstimator& estimator,
+                const std::vector<std::pair<int, int>>& body,
+                const std::optional<std::pair<int, int>>& food,
+                int heading, const py::object& walls, int width,
+                int height) {
+                 (void)walls;  // ignored, as in Python
+                 std::optional<Cell> food_cell;
+                 if (food.has_value()) {
+                     food_cell = Cell{food->first, food->second};
+                 }
+                 return estimator(cells_from_py(body), food_cell,
+                                  heading, width, height);
+             },
+             py::arg("body"), py::arg("food"), py::arg("heading"),
+             py::arg("walls"), py::arg("width"), py::arg("height"))
+        .def_property_readonly("weights_sha256",
+                               &FrozenValueEstimator::weights_sha256);
 
     m.def("assert_no_group_leakage",
           [](const std::vector<AugmentationSampleTuple>& train_samples,
