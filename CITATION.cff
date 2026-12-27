@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use DeepArcade in your research, please cite it using the metadata below."
+title: DeepArcade
+abstract: >-
+  DeepArcade is a Snake arcade comparing genuinely trained AI players,
+  including tabular Q-learning, deep Q-networks, and MCTS, on identical
+  seeded games, with a native C++ engine held to Python parity through
+  golden fixtures.
+type: software
+authors:
+  - given-names: Faiyaz
+    family-names: Hossain
+    alias: FaiyazEnayet
+repository-code: "https://github.com/FaiyazEnayet/deeparcade"
+license: MIT
+version: 1.4.0
+date-released: 2026-12-11
+keywords:
+  - reinforcement learning
+  - deep Q-network
+  - MCTS
+  - Snake
+  - game AI
