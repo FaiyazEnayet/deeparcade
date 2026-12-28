@@ -604,3 +604,200 @@ if(TARGET narcade_native)
   target_link_libraries(narcade_native
                         PRIVATE narcade_value_estimator)
 endif()
+
+# --- Native diagnostics, JSON/CSV writers, and reachability analysis ---
+add_library(narcade_diagnostics src/diagnostics.cpp)
+target_include_directories(narcade_diagnostics PUBLIC include)
+target_link_libraries(narcade_diagnostics PUBLIC narcade_snake)
+target_compile_options(narcade_diagnostics PRIVATE -Wall -Wextra)
+
+add_executable(diagnostics_unit_test tests/diagnostics_unit_test.cpp)
+target_link_libraries(diagnostics_unit_test
+                      PRIVATE narcade_diagnostics narcade_policies)
+target_compile_options(diagnostics_unit_test PRIVATE -Wall -Wextra)
+add_test(NAME diagnostics_unit COMMAND diagnostics_unit_test)
+
+# --- Native statistical inference and rating diagnostics ---
+add_library(narcade_statistics src/statistics.cpp)
+target_include_directories(narcade_statistics PUBLIC include)
+target_link_libraries(narcade_statistics PUBLIC narcade_rng)
+target_compile_options(narcade_statistics PRIVATE -Wall -Wextra)
+
+add_executable(statistics_unit_test tests/statistics_unit_test.cpp)
+target_link_libraries(statistics_unit_test PRIVATE narcade_statistics)
+target_compile_options(statistics_unit_test PRIVATE -Wall -Wextra)
+add_test(NAME statistics_unit COMMAND statistics_unit_test)
+
+# --- Native multi-format agent arena (round-robin, Swiss, elimination) ---
+add_library(narcade_arena src/arena.cpp)
+target_include_directories(narcade_arena PUBLIC include)
+target_link_libraries(narcade_arena
+                      PUBLIC narcade_tournament narcade_statistics
+                             narcade_diagnostics)
+target_compile_options(narcade_arena PRIVATE -Wall -Wextra)
+
+add_executable(narcade_arena_app apps/arena_main.cpp)
+set_target_properties(narcade_arena_app PROPERTIES OUTPUT_NAME narcade_arena)
+target_link_libraries(narcade_arena_app PRIVATE narcade_arena)
+target_compile_options(narcade_arena_app PRIVATE -Wall -Wextra)
+
+add_executable(arena_unit_test tests/arena_unit_test.cpp)
+target_link_libraries(arena_unit_test PRIVATE narcade_arena)
+target_compile_options(arena_unit_test PRIVATE -Wall -Wextra)
+add_test(NAME arena_unit COMMAND arena_unit_test)
+
+# --- Native benchmark, scaling, and footprint profiler ---
+add_library(narcade_profiler src/profiler.cpp)
+target_include_directories(narcade_profiler PUBLIC include)
+target_link_libraries(narcade_profiler
+                      PUBLIC narcade_mcts narcade_policies narcade_replay
+                             narcade_statistics narcade_diagnostics)
+target_compile_options(narcade_profiler PRIVATE -Wall -Wextra)
+
+add_executable(narcade_profiler_app apps/profile_main.cpp)
+set_target_properties(narcade_profiler_app PROPERTIES OUTPUT_NAME narcade_profiler)
+target_link_libraries(narcade_profiler_app PRIVATE narcade_profiler)
+target_compile_options(narcade_profiler_app PRIVATE -Wall -Wextra)
+
+add_executable(profiler_unit_test tests/profiler_unit_test.cpp)
+target_link_libraries(profiler_unit_test PRIVATE narcade_profiler)
+target_compile_options(profiler_unit_test PRIVATE -Wall -Wextra)
+add_test(NAME profiler_unit COMMAND profiler_unit_test)
+
+# --- Native pathfinding, Hamiltonian cycles, and safety planner ---
+add_library(narcade_pathfinding src/pathfinding.cpp)
+target_include_directories(narcade_pathfinding PUBLIC include)
+target_link_libraries(narcade_pathfinding
+                      PUBLIC narcade_diagnostics narcade_policies narcade_mcts)
+target_compile_options(narcade_pathfinding PRIVATE -Wall -Wextra)
+
+add_executable(pathfinding_unit_test tests/pathfinding_unit_test.cpp)
+target_link_libraries(pathfinding_unit_test PRIVATE narcade_pathfinding)
+target_compile_options(pathfinding_unit_test PRIVATE -Wall -Wextra)
+add_test(NAME pathfinding_unit COMMAND pathfinding_unit_test)
+
+# --- Native offline-RL trajectory dataset collector ---
+add_library(narcade_dataset src/dataset.cpp)
+target_include_directories(narcade_dataset PUBLIC include)
+target_link_libraries(narcade_dataset
+                      PUBLIC narcade_evaluate narcade_diagnostics narcade_rng)
+target_compile_options(narcade_dataset PRIVATE -Wall -Wextra)
+
+add_executable(dataset_unit_test tests/dataset_unit_test.cpp)
+target_link_libraries(dataset_unit_test PRIVATE narcade_dataset)
+target_compile_options(dataset_unit_test PRIVATE -Wall -Wextra)
+add_test(NAME dataset_unit COMMAND dataset_unit_test)
+
+# --- Native multi-algorithm tabular trainer ---
+add_library(narcade_tabular_trainer src/tabular_trainer.cpp)
+target_include_directories(narcade_tabular_trainer PUBLIC include)
+target_link_libraries(narcade_tabular_trainer
+                      PUBLIC narcade_policies narcade_diagnostics narcade_rng)
+target_compile_options(narcade_tabular_trainer PRIVATE -Wall -Wextra)
+
+add_executable(tabular_trainer_unit_test tests/tabular_trainer_unit_test.cpp)
+target_link_libraries(tabular_trainer_unit_test PRIVATE narcade_tabular_trainer)
+target_compile_options(tabular_trainer_unit_test PRIVATE -Wall -Wextra)
+add_test(NAME tabular_trainer_unit COMMAND tabular_trainer_unit_test)
+
+# --- Native MCTS hyperparameter sweep runner ---
+add_library(narcade_experiment_runner src/experiment_runner.cpp)
+target_include_directories(narcade_experiment_runner PUBLIC include)
+target_link_libraries(narcade_experiment_runner
+                      PUBLIC narcade_mcts narcade_policies narcade_statistics
+                             narcade_diagnostics)
+target_compile_options(narcade_experiment_runner PRIVATE -Wall -Wextra)
+
+add_executable(narcade_sweep_app apps/sweep_main.cpp)
+set_target_properties(narcade_sweep_app PROPERTIES OUTPUT_NAME narcade_sweep)
+target_link_libraries(narcade_sweep_app
+                      PRIVATE narcade_experiment_runner narcade_tabular_trainer)
+target_compile_options(narcade_sweep_app PRIVATE -Wall -Wextra)
+
+add_executable(experiment_runner_unit_test tests/experiment_runner_unit_test.cpp)
+target_link_libraries(experiment_runner_unit_test
+                      PRIVATE narcade_experiment_runner)
+target_compile_options(experiment_runner_unit_test PRIVATE -Wall -Wextra)
+add_test(NAME experiment_runner_unit COMMAND experiment_runner_unit_test)
+
+# --- Native self-play league and curriculum evaluator ---
+add_library(narcade_selfplay src/selfplay.cpp)
+target_include_directories(narcade_selfplay PUBLIC include)
+target_link_libraries(narcade_selfplay
+                      PUBLIC narcade_tournament narcade_statistics
+                             narcade_diagnostics)
+target_compile_options(narcade_selfplay PRIVATE -Wall -Wextra)
+
+add_executable(narcade_selfplay_app apps/selfplay_main.cpp)
+set_target_properties(narcade_selfplay_app PROPERTIES OUTPUT_NAME narcade_selfplay)
+target_link_libraries(narcade_selfplay_app
+                      PRIVATE narcade_selfplay narcade_tabular_trainer)
+target_compile_options(narcade_selfplay_app PRIVATE -Wall -Wextra)
+
+add_executable(selfplay_unit_test tests/selfplay_unit_test.cpp)
+target_link_libraries(selfplay_unit_test
+                      PRIVATE narcade_selfplay narcade_tabular_trainer)
+target_compile_options(selfplay_unit_test PRIVATE -Wall -Wextra)
+add_test(NAME selfplay_unit COMMAND selfplay_unit_test)
+
+# --- Native feature bank and empirical MDP stats ---
+add_library(narcade_feature_bank src/feature_bank.cpp)
+target_include_directories(narcade_feature_bank PUBLIC include)
+target_link_libraries(narcade_feature_bank
+                      PUBLIC narcade_diagnostics narcade_snake)
+target_compile_options(narcade_feature_bank PRIVATE -Wall -Wextra)
+
+add_executable(feature_bank_unit_test tests/feature_bank_unit_test.cpp)
+target_link_libraries(feature_bank_unit_test
+                      PRIVATE narcade_feature_bank narcade_policies)
+target_compile_options(feature_bank_unit_test PRIVATE -Wall -Wextra)
+add_test(NAME feature_bank_unit COMMAND feature_bank_unit_test)
+
+# --- Property-based, stress, and end-to-end integration test suites ---
+add_executable(snake_property_test tests/snake_property_test.cpp)
+target_link_libraries(snake_property_test PRIVATE narcade_policies narcade_snake)
+target_compile_options(snake_property_test PRIVATE -Wall -Wextra)
+add_test(NAME snake_property COMMAND snake_property_test)
+
+add_executable(rng_property_test tests/rng_property_test.cpp)
+target_link_libraries(rng_property_test PRIVATE narcade_rng)
+target_compile_options(rng_property_test PRIVATE -Wall -Wextra)
+add_test(NAME rng_property COMMAND rng_property_test)
+
+add_executable(mcts_property_test tests/mcts_property_test.cpp)
+target_link_libraries(mcts_property_test PRIVATE narcade_mcts narcade_policies)
+target_compile_options(mcts_property_test PRIVATE -Wall -Wextra)
+add_test(NAME mcts_property COMMAND mcts_property_test)
+
+add_executable(policies_qlearn_property_test tests/policies_qlearn_property_test.cpp)
+target_link_libraries(policies_qlearn_property_test
+                      PRIVATE narcade_qlearn narcade_policies narcade_snake)
+target_compile_options(policies_qlearn_property_test PRIVATE -Wall -Wextra)
+add_test(NAME policies_qlearn_property COMMAND policies_qlearn_property_test)
+
+add_executable(replay_transforms_property_test tests/replay_transforms_property_test.cpp)
+target_link_libraries(replay_transforms_property_test
+                      PRIVATE narcade_replay narcade_transforms narcade_snake)
+target_compile_options(replay_transforms_property_test PRIVATE -Wall -Wextra)
+add_test(NAME replay_transforms_property COMMAND replay_transforms_property_test)
+
+add_executable(dqn_stress_test tests/dqn_stress_test.cpp)
+target_link_libraries(dqn_stress_test
+                      PRIVATE narcade_dqn narcade_policies narcade_snake)
+target_compile_options(dqn_stress_test PRIVATE -Wall -Wextra)
+add_test(NAME dqn_stress COMMAND dqn_stress_test)
+
+add_executable(edge_case_stress_test tests/edge_case_stress_test.cpp)
+target_link_libraries(edge_case_stress_test
+                      PRIVATE narcade_statistics narcade_pathfinding
+                              narcade_diagnostics)
+target_compile_options(edge_case_stress_test PRIVATE -Wall -Wextra)
+add_test(NAME edge_case_stress COMMAND edge_case_stress_test)
+
+add_executable(arena_profiler_e2e_test tests/arena_profiler_e2e_test.cpp)
+target_link_libraries(arena_profiler_e2e_test
+                      PRIVATE narcade_arena narcade_dataset narcade_diagnostics
+                              narcade_pathfinding narcade_profiler
+                              narcade_statistics)
+target_compile_options(arena_profiler_e2e_test PRIVATE -Wall -Wextra)
+add_test(NAME arena_profiler_e2e COMMAND arena_profiler_e2e_test)
