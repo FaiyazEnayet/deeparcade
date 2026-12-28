@@ -39,8 +39,8 @@ double python_round(double x, int ndigits);
 struct EpisodeTrace {
     std::vector<int> actions;  // every action taken, in order
     // Terminal info["reason"] ("death" / "win" / "timeout"), or "?"
-    // when the terminal info has no reason — analyze.py:40's
-    // info.get("reason", "?").
+    // when the terminal info has no reason (analyze.py:40's
+    // info.get("reason", "?")).
     std::string reason = "?";
     int foods = 0;         // env.score at termination
     std::int64_t steps = 0;
@@ -48,7 +48,7 @@ struct EpisodeTrace {
 
 // Runs one episode on an already-constructed env, mirroring
 // analyze.py:29-40: reset() first (the env constructor already reset
-// once — snake.py:33 — and analyze.py resets again, line 31), then
+// once, snake.py:33, and analyze.py resets again, line 31), then
 // per step: ask the policy, RECORD the action, step, count the step.
 template <typename ActFn>
 EpisodeTrace run_traced_episode(SnakeEnv& env, ActFn&& act) {

@@ -12,7 +12,7 @@
 // seeds are int64_t; getrandbits supports 0 <= k <= 64 and throws
 // std::invalid_argument outside it (CPython returns arbitrary-precision
 // ints); randbelow/randrange require n >= 1; randint(a, b) requires
-// b >= a and is exact while (b - a) fits in int64_t — a span covering the
+// b >= a and is exact while (b - a) fits in int64_t; a span covering the
 // whole int64 range is outside the supported domain because the width
 // computation overflows before the draw. All in-repo callers use small
 // ranges (board cells, action indices).

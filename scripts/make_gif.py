@@ -79,7 +79,7 @@ def main(seed=2026, max_frames=240):
         hr, hc = body[-1]
         head.set_xy((hc - 0.46, hr - 0.46))
         food_dot.set_data([food[1]], [food[0]])
-        title.set_text(f"deeparcade — Pro (DQN) playing  ·  score {score}")
+        title.set_text(f"deeparcade: Pro (DQN) playing  ·  score {score}")
         return trail + [head, food_dot, title]
 
     anim = FuncAnimation(fig, draw, frames=len(frames), blit=False, interval=90)
