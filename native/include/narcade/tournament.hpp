@@ -14,7 +14,7 @@
 //     is the comparison _elo_from_aligned and head_to_head use.
 //   - Elo starts at 1200, K = 32, expected score
 //     1 / (1 + 10 ** ((elo_b - elo_a) / 400)), with sequential
-//     in-place updates in episode-major, pair order — the exact
+//     in-place updates in episode-major, pair order, the exact
 //     update rule of _elo_from_aligned, applied round by round with
 //     ratings carried across rounds.
 //   - Players are single instances for the whole tournament, as in
@@ -32,7 +32,7 @@
 //
 // Scope: all five players are covered. "pro" plays through the
 // native DQN inference module (CPP-06d) over the committed
-// runs/dqn_weights.json — the module the CPP-05 evaluator's scope
+// runs/dqn_weights.json, the module the CPP-05 evaluator's scope
 // note was waiting for. DQN training stays in Python; this is
 // inference only, like every other native DQN consumer.
 #ifndef NARCADE_TOURNAMENT_HPP

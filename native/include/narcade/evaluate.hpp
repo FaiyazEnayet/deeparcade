@@ -108,8 +108,8 @@ QTablePolicy::Table load_qtable_json(const std::string& path);
 
 // run_episodes (evaluate.py lines 43-54): one episode per seed, in
 // order. Lifecycle per episode, mirrored exactly: construct
-// SnakeEnv(width, height, seed) — whose constructor already calls
-// reset() (snake.py line 32) — then call reset() AGAIN (evaluate.py
+// SnakeEnv(width, height, seed), whose constructor already calls
+// reset() (snake.py line 32), then call reset() AGAIN (evaluate.py
 // line 49; the double reset consumes the food RNG twice), then step
 // the policy until done and record env.score (and env.steps).
 std::vector<EpisodeResult> run_episodes(Player& player,
