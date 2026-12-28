@@ -1,7 +1,7 @@
 // narcade_evaluate: native CLI for the CPP-05 evaluation engine.
 //
 // SCOPE: NON-NEURAL evaluator. scripts/evaluate.py also evaluates a
-// fifth player, "pro" — a DQN loaded from a PyTorch .pt checkpoint.
+// fifth player, "pro": a DQN loaded from a PyTorch .pt checkpoint.
 // That player is NOT covered here (it requires a separately verified
 // native DQN inference module), and this tool says so in its help and
 // in the "scope" field of every report. It never silently omits the

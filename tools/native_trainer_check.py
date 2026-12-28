@@ -5,7 +5,7 @@ Runs the genuine Python train() (scripts/train.py, unmodified) and the
 native train_main on identical configurations and compares EVERY
 protocol output:
 
-  * per-episode scores (exact) and rewards (exact) — captured from the
+  * per-episode scores (exact) and rewards (exact), captured from the
     Python run by a passive RecordingEnv subclass swapped into
     scripts.train's namespace; training envs are identified by their
     seeds (seed+ep), Elo envs (>= 900000) are filtered out
@@ -16,7 +16,7 @@ protocol output:
   * train_meta.json: every deterministic field equal ("seconds" is
     wall time and is the one field allowed to differ)
   * the agent's final RNG state (CPython getstate words + index)
-    versus the native trainer's final PythonRandom state — direct
+    versus the native trainer's final PythonRandom state: direct
     proof the RNG consumption sequence is identical
 
 Configs: two small pinned ones (different seeds/checkpoints), then the

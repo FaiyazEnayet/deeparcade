@@ -84,7 +84,7 @@ int main() {
         // one initial rating by design, so unequal-rating single
         // matches are exercised through sequences like this one and
         // the scripted block below, whose episode 1 contains an
-        // underdog win — C over the higher-rated A — and a favorite
+        // underdog win (C over the higher-rated A) and a favorite
         // draw, A vs B.)
         EloTable t({"a", "b"});
         t.apply_match(0, 1, 5, 3);

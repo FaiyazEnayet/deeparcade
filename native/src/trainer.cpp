@@ -104,7 +104,7 @@ TrainResult train_agent(const TrainConfig& config) {
     for (int ep = 1; ep <= config.episodes; ++ep) {
         // train.py:47-57. The env constructor already reset once
         // (snake.py:33); train.py calls reset() again, consuming the
-        // food-placement RNG a second time — mirrored deliberately.
+        // food-placement RNG a second time, mirrored deliberately.
         SnakeEnv env(config.width, config.height, config.seed + ep);
         int s = env.reset();
         bool done = false;

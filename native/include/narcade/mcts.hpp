@@ -1,6 +1,6 @@
 // MCTSPlayer: a C++20 port of src/narcade/mcts.py (the semantics
 // authority). UCT search with greedy rollouts over lightweight state
-// (body list, food, heading) — deliberately independent of SnakeEnv,
+// (body list, food, heading), deliberately independent of SnakeEnv,
 // exactly as in Python, including the places where _step_state's
 // transition rules differ from SnakeEnv.step (walls, (-1,-1) food on a
 // full board). Behavioral parity is gated on native/golden/

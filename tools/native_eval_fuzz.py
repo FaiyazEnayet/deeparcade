@@ -2,7 +2,7 @@
 """CPP-05 differential driver: Python evaluate.py vs the native
 evaluation engine (narcade_evaluate).
 
-The reference is scripts/evaluate.py's OWN code — run_episodes,
+The reference is scripts/evaluate.py's OWN code: run_episodes,
 summarize, elo_ratings, head_to_head are imported and called, never
 reimplemented. Policy construction mirrors evaluate.py main()
 (lines 104-110, 122): RandomPolicy(seed=999), GreedyPolicy(),
@@ -16,15 +16,15 @@ so in its report; this driver asserts that declaration is present.
 
 Step counts: run_episodes returns only scores, so steps are captured
 by an observing subclass of the genuine SnakeEnv swapped into
-evaluate.py's namespace during its own run_episodes calls — the same
+evaluate.py's namespace during its own run_episodes calls; the same
 single pass produces scores and steps (the subclass only records
 (score, steps) when a step returns done; all semantics are the
 genuine env's).
 
 Pre-rounding references: elo_ratings / summarize / head_to_head apply
 the builtin round() at their return statements. This driver calls
-the genuine functions twice — normally (rounded outputs) and with
-builtins.round temporarily replaced by the identity (raw outputs) —
+the genuine functions twice, normally (rounded outputs) and with
+builtins.round temporarily replaced by the identity (raw outputs),
 so all reference values come from evaluate.py's own code paths.
 
 Gates: per-episode (score, steps) EXACT on all 200 episodes; report
