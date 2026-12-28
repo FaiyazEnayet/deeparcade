@@ -80,8 +80,13 @@ private:
 // the default empty wall set (mcts.py search(env, walls=frozenset())).
 class MctsPlayer final : public Player {
 public:
-    MctsPlayer(int simulations, std::int64_t seed = 31337)
-        : player_(simulations, /*rollout_steps=*/100, /*c=*/1.0, seed) {}
+    // workers > 1 selects deterministic batch-parallel search
+    // (native-only, opt-in); the default keeps the recorded
+    // single-tree protocol and its RNG stream exactly.
+    MctsPlayer(int simulations, std::int64_t seed = 31337,
+               int workers = 1)
+        : player_(simulations, /*rollout_steps=*/100, /*c=*/1.0, seed,
+                  workers) {}
     int act(SnakeEnv& env) override;
 
 private:
@@ -93,7 +98,8 @@ private:
 // "mcts" are accepted by the CLI and mapped to "rookie"/"grandmaster".
 std::unique_ptr<Player> make_player(const std::string& canonical_name,
                                     int mcts_simulations,
-                                    const QTablePolicy::Table* qtable);
+                                    const QTablePolicy::Table* qtable,
+                                    int mcts_workers = 1);
 
 // Loads runs/qtable.json: a bare 32x3 JSON array of numbers (the exact
 // file evaluate.py lines 102-103 load for QTablePolicy). Throws

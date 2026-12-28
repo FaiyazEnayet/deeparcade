@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -150,6 +151,47 @@ int main() {
         check(by_roster[0].name == "x" && by_roster[1].name == "y" &&
                   by_roster[2].name == "z",
               "standings roster tie-break");
+    }
+
+    // Roster and match validation: a self-match used to record a
+    // win and a loss for one player, a misordered score block
+    // silently credited scores to the wrong player, and a short
+    // mean_scores vector read out of bounds in the standings.
+    {
+        const auto throws_invalid = [](auto&& fn) {
+            try {
+                fn();
+            } catch (const std::invalid_argument&) {
+                return true;
+            } catch (...) {
+                return false;
+            }
+            return false;
+        };
+        check(throws_invalid([] { EloTable t({}); (void)t; }),
+              "empty roster refused");
+        check(throws_invalid([] { EloTable t({"a", "a"}); (void)t; }),
+              "duplicate roster refused");
+        check(throws_invalid(
+                  [] { EloTable t({"a", "b"}, -1.0); (void)t; }),
+              "negative k refused");
+        EloTable t({"a", "b"});
+        check(throws_invalid([&] { t.apply_match(0, 0, 5, 3); }),
+              "self-match refused");
+        check(throws_invalid([&] { t.apply_match(0, 2, 5, 3); }),
+              "out-of-range match refused");
+        check(t.totals()[0].games() == 0 && t.ratings()[0] == 1200.0,
+              "refused matches change nothing");
+        bool threw = false;
+        try {
+            narcade::play_score_block(t, {{"b", {1}}, {"a", {2}}});
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "misordered score block refused");
+        check(throws_invalid(
+                  [&] { narcade::compute_standings(t, {1.0}); }),
+              "short mean_scores refused");
     }
 
     // A ragged block is a hard error, never a silent miscomparison.

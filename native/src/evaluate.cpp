@@ -51,7 +51,8 @@ int MctsPlayer::act(SnakeEnv& env) {
 
 std::unique_ptr<Player> make_player(const std::string& canonical_name,
                                     int mcts_simulations,
-                                    const QTablePolicy::Table* qtable) {
+                                    const QTablePolicy::Table* qtable,
+                                    int mcts_workers) {
     if (canonical_name == "random") {
         return std::make_unique<RandomPlayer>(999);
     }
@@ -65,7 +66,8 @@ std::unique_ptr<Player> make_player(const std::string& canonical_name,
         return std::make_unique<QTablePlayer>(*qtable);
     }
     if (canonical_name == "grandmaster") {
-        return std::make_unique<MctsPlayer>(mcts_simulations, 31337);
+        return std::make_unique<MctsPlayer>(mcts_simulations, 31337,
+                                            mcts_workers);
     }
     throw std::runtime_error("unknown player: " + canonical_name);
 }

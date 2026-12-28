@@ -25,6 +25,7 @@
 #include <cstring>
 #include <iostream>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -71,15 +72,44 @@ std::string json_escape(const std::string& s) {
 void print_usage(const char* argv0) {
     std::cout
         << "usage: " << argv0
-        << " [--player NAME]... [--episodes N] [--seed0 S] [--sims M]\n"
+        << " [--player NAME]... [--episodes N] [--seed0 S] [--sims M]"
+        << " [--mcts-workers W]\n"
         << "       [--qtable PATH] [--width W] [--height H]\n"
         << "Players (canonical evaluate.py names or aliases):\n"
         << "  random, greedy, rookie (alias qtable), grandmaster "
            "(alias mcts)\n"
         << "Defaults: all four players, episodes=50, seed0=5000, "
-           "sims=80,\n"
+           "sims=80, mcts-workers=1\n"
+        << "  (deterministic batch-parallel search when > 1),\n"
         << "  qtable=runs/qtable.json, width=height=12.\n"
         << "Scope: " << kScope << "\n";
+}
+
+// Strict integer flags: std::stoi alone used to abort on a
+// non-numeric value and silently accept trailing junk ("3x").
+long long parse_int(const std::string& value, const char* flag) {
+    try {
+        std::size_t used = 0;
+        const long long parsed = std::stoll(value, &used);
+        if (used != value.size()) {
+            throw std::invalid_argument("trailing characters");
+        }
+        return parsed;
+    } catch (const std::exception&) {
+        std::cerr << "invalid integer for " << flag << ": " << value
+                  << "\n";
+        std::exit(2);
+    }
+}
+
+int parse_int32(const std::string& value, const char* flag) {
+    const long long parsed = parse_int(value, flag);
+    if (parsed < -2147483648LL || parsed > 2147483647LL) {
+        std::cerr << "integer out of range for " << flag << ": " << value
+                  << "\n";
+        std::exit(2);
+    }
+    return static_cast<int>(parsed);
 }
 
 std::string canonical(const std::string& name) {
@@ -99,6 +129,7 @@ int main(int argc, char** argv) {
     int episodes = 50;
     std::int64_t seed0 = 5000;
     int sims = 80;
+    int mcts_workers = 1;
     std::string qtable_path = "runs/qtable.json";
     int width = 12;
     int height = 12;
@@ -115,17 +146,20 @@ int main(int argc, char** argv) {
         if (arg == "--player") {
             requested.push_back(canonical(next("--player")));
         } else if (arg == "--episodes") {
-            episodes = std::stoi(next("--episodes"));
+            episodes = parse_int32(next("--episodes"), "--episodes");
         } else if (arg == "--seed0") {
-            seed0 = std::stoll(next("--seed0"));
+            seed0 = parse_int(next("--seed0"), "--seed0");
         } else if (arg == "--sims") {
-            sims = std::stoi(next("--sims"));
+            sims = parse_int32(next("--sims"), "--sims");
+        } else if (arg == "--mcts-workers") {
+            mcts_workers =
+                parse_int32(next("--mcts-workers"), "--mcts-workers");
         } else if (arg == "--qtable") {
             qtable_path = next("--qtable");
         } else if (arg == "--width") {
-            width = std::stoi(next("--width"));
+            width = parse_int32(next("--width"), "--width");
         } else if (arg == "--height") {
-            height = std::stoi(next("--height"));
+            height = parse_int32(next("--height"), "--height");
         } else if (arg == "--help" || arg == "-h") {
             print_usage(argv[0]);
             return 0;
@@ -141,6 +175,25 @@ int main(int argc, char** argv) {
     // players regardless of flag order.
     const std::vector<std::string> kOrder = {"random", "greedy", "rookie",
                                              "grandmaster"};
+    for (const std::string& name : requested) {
+        if (std::find(kOrder.begin(), kOrder.end(), name) ==
+            kOrder.end()) {
+            std::cerr << "unknown player: " << name << "\n";
+            print_usage(argv[0]);
+            return 2;
+        }
+        if (std::count(requested.begin(), requested.end(), name) > 1) {
+            std::cerr << "duplicate player: " << name << "\n";
+            print_usage(argv[0]);
+            return 2;
+        }
+    }
+    if (episodes < 1 || sims < 1 || mcts_workers < 1 || width < 4 ||
+        height < 1) {
+        std::cerr << "episodes, sims and mcts-workers must be >= 1, "
+                     "width >= 4, height >= 1\n";
+        return 2;
+    }
     std::vector<std::string> players;
     for (const std::string& name : kOrder) {
         if (requested.empty() ||
@@ -167,7 +220,8 @@ int main(int argc, char** argv) {
                 qtable_loaded = true;
             }
             auto player = narcade::make_player(
-                name, sims, qtable_loaded ? &qtable : nullptr);
+                name, sims, qtable_loaded ? &qtable : nullptr,
+                mcts_workers);
             const auto episodes_out =
                 narcade::run_episodes(*player, seeds, width, height);
             std::vector<int> scores;
@@ -267,7 +321,9 @@ int main(int argc, char** argv) {
     }
     json += "}, \"n_eval\": " + std::to_string(episodes) +
             ", \"mcts_n\": " + std::to_string(episodes) +
-            ", \"mcts_sims\": " + std::to_string(sims) + "}";
+            ", \"mcts_sims\": " + std::to_string(sims) +
+            ", \"mcts_workers\": " + std::to_string(mcts_workers) +
+            "}";
 
     std::cout << "REPORT\n" << json << "\n";
     return 0;
