@@ -18,7 +18,7 @@ double py_round(double x, int ndigits) {
     // Python's round(x, n) is the correctly rounded decimal rounding
     // of the exact binary value (round-half-even). glibc's printf
     // %.*f is likewise correctly rounded, and strtod returns the
-    // double nearest the decimal string — the same double Python
+    // double nearest the decimal string, the same double Python
     // returns.
     char buf[512];
     std::snprintf(buf, sizeof(buf), "%.*f", ndigits, x);
@@ -117,8 +117,8 @@ std::vector<EpisodeResult> run_episodes(Player& player,
     std::vector<EpisodeResult> out;
     out.reserve(seeds.size());
     for (const std::int64_t seed : seeds) {
-        // evaluate.py lines 47-53: SnakeEnv(width, height, seed) —
-        // the constructor itself calls reset() (snake.py line 32) —
+        // evaluate.py lines 47-53: SnakeEnv(width, height, seed),
+        // the constructor itself calls reset() (snake.py line 32),
         // then env.reset() is called AGAIN (the double reset), then
         // step(policy_fn(env)) until done; record env.score.
         SnakeEnv env(width, height, seed);
