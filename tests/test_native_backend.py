@@ -61,6 +61,41 @@ def test_adapter_defaults_to_python(monkeypatch):
     assert isinstance(player, PythonMCTSPlayer)
 
 
+def test_parallel_workers_refused_without_native_backend(monkeypatch):
+    """workers > 1 is native-only batch-parallel search: on the
+    Python backend it must raise, never silently search
+    single-tree, and invalid counts raise on either backend."""
+    monkeypatch.delenv("NARCADE_NATIVE", raising=False)
+    with pytest.raises(ValueError, match="batch-parallel"):
+        optional_backend.MCTSPlayer(simulations=10, seed=1, workers=4)
+    for bad in (0, -1, 2.5, True, "4"):
+        with pytest.raises(ValueError, match="workers"):
+            optional_backend.MCTSPlayer(seed=1, workers=bad)
+    player = optional_backend.MCTSPlayer(simulations=5, seed=1, workers=1)
+    assert isinstance(player, PythonMCTSPlayer)
+
+
+@requires_native
+def test_native_parallel_mcts_is_deterministic(monkeypatch):
+    """Same seed and state, workers=4: identical actions across
+    fresh raw and adapter players, search after search, with the
+    effective worker count reported."""
+    monkeypatch.setenv("NARCADE_NATIVE", "1")
+    env = PythonSnakeEnv(12, 12, seed=5000)
+    raw_a = native.MCTSPlayer(160, 100, 1.0, 4242, workers=4)
+    raw_b = native.MCTSPlayer(160, 100, 1.0, 4242, workers=4)
+    adapter = optional_backend.MCTSPlayer(
+        simulations=160, seed=4242, workers=4)
+    assert raw_a.workers == 4 and adapter.workers == 4
+    for _ in range(3):
+        action = raw_a.search(env)
+        assert raw_b.search(env) == action
+        assert adapter.search(env) == action
+        assert raw_a.last_workers_used == 4
+        assert adapter.last_workers_used == 4
+        env.step(GreedyPolicy().act(env))
+
+
 @requires_native
 def test_adapter_selects_native_only_with_flag(monkeypatch):
     monkeypatch.setenv("NARCADE_NATIVE", "1")

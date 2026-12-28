@@ -20,6 +20,15 @@ Backend selection is per call and driven by one environment variable:
   mode, ImportError is raised rather than silently falling back: asking
   for the native backend and not getting it is a configuration error.
 
+``MCTSPlayer(..., workers=N)`` is the one native-only extension:
+deterministic batch-parallel search over one shared tree
+(virtual-loss batches, rollout seeds spawned in batch order,
+backpropagation in batch order).
+It has no Python counterpart, so ``workers > 1`` without the native
+backend raises ValueError instead of silently running the
+single-tree search. ``workers=1`` is the shipped search on both
+backends, bit for bit.
+
 Two deliberate deviations, both forced by the native API:
 
 - The C++ classes require an explicit integer seed (CPython's seed=None
@@ -152,17 +161,32 @@ class _NativeSnakeEnv:
         return set(self._env.body)
 
 
+def _validate_workers(workers):
+    if not isinstance(workers, int) or isinstance(workers, bool) \
+            or workers < 1 or workers > 32:
+        raise ValueError(
+            f"workers must be an int between 1 and 32, got {workers!r}")
+    return workers
+
+
 class _NativeMCTSPlayer:
     """MCTSPlayer-shaped wrapper over narcade_native.MCTSPlayer."""
 
-    def __init__(self, simulations=300, rollout_steps=100, c=1.0, seed=None):
+    def __init__(self, simulations=300, rollout_steps=100, c=1.0,
+                 seed=None, workers=1):
         native = _require_native()
         self.simulations = simulations
         self.rollout_steps = rollout_steps
         self.c = c
+        self.workers = _validate_workers(workers)
         self._player = native.MCTSPlayer(
-            simulations, rollout_steps, c, _native_seed(seed)
+            simulations, rollout_steps, c, _native_seed(seed),
+            self.workers
         )
+
+    @property
+    def last_workers_used(self):
+        return self._player.last_workers_used
 
     @property
     def native_player(self):
@@ -190,12 +214,23 @@ def SnakeEnv(width=12, height=12, seed=None, max_steps=None):
     return _PythonSnakeEnv(width, height, seed, max_steps)
 
 
-def MCTSPlayer(simulations=300, rollout_steps=100, c=1.0, seed=None):
+def MCTSPlayer(simulations=300, rollout_steps=100, c=1.0, seed=None,
+               workers=1):
     """Factory with narcade.mcts.MCTSPlayer's signature.
 
     Returns the Python player by default, the native wrapper when
-    NARCADE_NATIVE=1.
+    NARCADE_NATIVE=1. workers > 1 selects deterministic
+    batch-parallel search and requires the native backend; asking
+    for it on the Python backend raises ValueError rather than
+    silently searching single-tree.
     """
+    workers = _validate_workers(workers)
     if native_enabled():
-        return _NativeMCTSPlayer(simulations, rollout_steps, c, seed)
+        return _NativeMCTSPlayer(
+            simulations, rollout_steps, c, seed, workers)
+    if workers != 1:
+        raise ValueError(
+            "workers > 1 is deterministic batch-parallel search, a "
+            "native-only extension; set NARCADE_NATIVE=1 with the "
+            "narcade_native extension built, or use workers=1")
     return _PythonMCTSPlayer(simulations, rollout_steps, c, seed)

@@ -93,7 +93,7 @@ std::string summary_json(const narcade::MoveStats::Summary& s) {
 void usage(const char* argv0) {
     std::fprintf(stderr,
                  "usage: %s [--out DIR] [--n N] [--mcts-n N] "
-                 "[--mcts-sims N]\n",
+                 "[--mcts-sims N] [--mcts-workers N]\n",
                  argv0);
 }
 
@@ -104,6 +104,7 @@ int main(int argc, char** argv) {
     int n = 200;         // analyze.py: --n default 200
     int mcts_n = 30;     // analyze.py: --mcts_n default 30
     int mcts_sims = 80;  // analyze.py: --mcts_sims default 80
+    int mcts_workers = 1;  // deterministic batch-parallel search
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         auto next = [&](const char* name) -> const char* {
@@ -122,6 +123,8 @@ int main(int argc, char** argv) {
             mcts_n = std::stoi(next("--mcts-n"));
         } else if (arg == "--mcts-sims") {
             mcts_sims = std::stoi(next("--mcts-sims"));
+        } else if (arg == "--mcts-workers") {
+            mcts_workers = std::stoi(next("--mcts-workers"));
         } else {
             std::fprintf(stderr, "unknown argument: %s\n", arg.c_str());
             usage(argv[0]);
@@ -138,7 +141,8 @@ int main(int argc, char** argv) {
         const narcade::QTablePolicy rookie(qtable);
         // analyze.py:75: MCTSPlayer(simulations=sims, seed=4242);
         // rollout_steps and c keep mcts.py's defaults (100, 1.0).
-        narcade::MCTSPlayer grandmaster(mcts_sims, 100, 1.0, 4242);
+        narcade::MCTSPlayer grandmaster(mcts_sims, 100, 1.0, 4242,
+                                       mcts_workers);
 
         auto act_random = [&random_policy](const narcade::SnakeEnv&) {
             return random_policy.act();

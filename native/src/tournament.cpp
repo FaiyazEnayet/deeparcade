@@ -29,14 +29,16 @@ int DqnPlayer::act(SnakeEnv& env) {
 
 std::unique_ptr<Player> make_tournament_player(
     const std::string& canonical_name, int mcts_simulations,
-    const QTablePolicy::Table* qtable, const DqnWeights* dqn_weights) {
+    const QTablePolicy::Table* qtable, const DqnWeights* dqn_weights,
+    int mcts_workers) {
     if (canonical_name == "pro") {
         if (dqn_weights == nullptr) {
             throw std::runtime_error("pro player requires DQN weights");
         }
         return std::make_unique<DqnPlayer>(*dqn_weights);
     }
-    return make_player(canonical_name, mcts_simulations, qtable);
+    return make_player(canonical_name, mcts_simulations, qtable,
+                       mcts_workers);
 }
 
 double elo_expected(double elo_a, double elo_b) {
@@ -53,10 +55,37 @@ EloTable::EloTable(std::vector<std::string> names, double k, double initial)
       ratings_(names_.size(), initial),
       pair_records_(names_.size(),
                     std::vector<MatchRecord>(names_.size())),
-      totals_(names_.size()) {}
+      totals_(names_.size()) {
+    if (names_.empty()) {
+        throw std::invalid_argument("EloTable: roster must not be empty");
+    }
+    if (!std::isfinite(k_) || k_ < 0.0 || !std::isfinite(initial)) {
+        throw std::invalid_argument(
+            "EloTable: k and initial rating must be finite, k >= 0");
+    }
+    for (std::size_t i = 0; i < names_.size(); ++i) {
+        if (names_[i].empty()) {
+            throw std::invalid_argument("EloTable: empty player name");
+        }
+        for (std::size_t j = i + 1; j < names_.size(); ++j) {
+            if (names_[i] == names_[j]) {
+                throw std::invalid_argument(
+                    "EloTable: duplicate player name " + names_[i]);
+            }
+        }
+    }
+}
 
 void EloTable::apply_match(std::size_t a, std::size_t b, int score_a,
                            int score_b) {
+    if (a >= names_.size() || b >= names_.size() || a == b) {
+        // A self-match used to record a win and a loss for the same
+        // player and move its rating twice; out-of-range indices
+        // were undefined behavior. Both are refused before any
+        // rating or record changes.
+        throw std::invalid_argument(
+            "apply_match: players must be distinct roster indices");
+    }
     const double ra = match_result(score_a, score_b);
     const double ea = elo_expected(ratings_[a], ratings_[b]);
     ratings_[a] += k_ * (ra - ea);
@@ -94,6 +123,20 @@ void play_score_block(EloTable& table, const OrderedResults& scores) {
     if (scores.empty()) {
         throw std::runtime_error("play_score_block: no players");
     }
+    if (scores.size() != table.names().size()) {
+        throw std::runtime_error(
+            "play_score_block: score block does not match the roster");
+    }
+    for (std::size_t i = 0; i < scores.size(); ++i) {
+        if (scores[i].first != table.names()[i]) {
+            // Applying a block in the wrong roster order would
+            // silently credit one player's scores to another.
+            throw std::runtime_error(
+                "play_score_block: player order does not match the "
+                "roster at " +
+                scores[i].first);
+        }
+    }
     const std::size_t n = scores[0].second.size();
     for (const auto& kv : scores) {
         if (kv.second.size() != n) {
@@ -113,6 +156,16 @@ void play_score_block(EloTable& table, const OrderedResults& scores) {
 
 std::vector<Standing> compute_standings(
     const EloTable& table, const std::vector<double>& mean_scores) {
+    if (mean_scores.size() != table.names().size()) {
+        throw std::invalid_argument(
+            "compute_standings: mean_scores must match the roster");
+    }
+    for (const double mean : mean_scores) {
+        if (!std::isfinite(mean)) {
+            throw std::invalid_argument(
+                "compute_standings: mean scores must be finite");
+        }
+    }
     std::vector<Standing> out;
     const auto rounded = table.ratings_rounded();
     for (std::size_t i = 0; i < table.names().size(); ++i) {
@@ -146,6 +199,20 @@ TournamentResult run_tournament(std::vector<std::unique_ptr<Player>>& players,
     if (config.rounds < 1 || config.seeds_per_round < 1) {
         throw std::runtime_error(
             "run_tournament: rounds and seeds_per_round must be >= 1");
+    }
+    if (config.mcts_sims < 1 || config.mcts_workers < 1) {
+        throw std::runtime_error(
+            "run_tournament: mcts_sims and mcts_workers must be >= 1");
+    }
+    if (config.width < 4 || config.height < 1 ||
+        !std::isfinite(config.k) || config.k < 0.0 ||
+        !std::isfinite(config.initial_rating)) {
+        // The opening body is three centered cells ending at
+        // width / 2, so width < 4 places a body cell outside the
+        // board.
+        throw std::runtime_error(
+            "run_tournament: width must be >= 4, height >= 1, k and "
+            "initial_rating finite with k >= 0");
     }
     TournamentResult result{config, roster, {},
                             {}, EloTable(roster, config.k, config.initial_rating)};
@@ -241,6 +308,7 @@ std::string tournament_report_json(const TournamentResult& result) {
             ", \"seeds_per_round\": " + std::to_string(cfg.seeds_per_round) +
             ", \"seed0\": " + std::to_string(cfg.seed0) +
             ", \"mcts_sims\": " + std::to_string(cfg.mcts_sims) +
+            ", \"mcts_workers\": " + std::to_string(cfg.mcts_workers) +
             ", \"width\": " + std::to_string(cfg.width) +
             ", \"height\": " + std::to_string(cfg.height) +
             ", \"k_factor\": " + json_number(cfg.k) +

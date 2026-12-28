@@ -71,7 +71,8 @@ private:
 // ignores the Q-table / MCTS arguments.
 std::unique_ptr<Player> make_tournament_player(
     const std::string& canonical_name, int mcts_simulations,
-    const QTablePolicy::Table* qtable, const DqnWeights* dqn_weights);
+    const QTablePolicy::Table* qtable, const DqnWeights* dqn_weights,
+    int mcts_workers = 1);
 
 // Expected score of a against b: evaluate.py line 71 (and
 // scripts/train.py's expected_score): 1 / (1 + 10 ** ((b - a) / 400)).
@@ -136,6 +137,10 @@ struct TournamentConfig {
     int seeds_per_round = 10;
     std::int64_t seed0 = 5000;
     int mcts_sims = 80;
+    // Batch-parallel workers for grandmaster (1 = recorded
+    // single-tree search; > 1 is deterministic native-only search
+    // and is recorded in the report protocol).
+    int mcts_workers = 1;
     int width = 12;
     int height = 12;
     double k = 32.0;

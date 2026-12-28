@@ -9,6 +9,21 @@
 // action agreement, root-child values bit-exact). Maze-mode (wall)
 // searches are gated on native/golden/mcts_wall_cases.txt, which
 // replays searches under the browser game's maze wall layouts.
+//
+// Batch-parallel search (workers > 1) is a native-only, opt-in
+// extension with no Python counterpart. Simulations run in batches
+// of up to `workers` over ONE shared tree: selection and expansion
+// for the whole batch run sequentially in batch order with virtual
+// loss applied to each pending path, the batch rollouts run on
+// worker threads with seeds spawned from the master RNG stream in
+// batch order, and backpropagation applies in batch order. Sharing
+// the tree keeps the UCT statistics the single-tree search uses
+// (independent root-parallel trees measured far weaker per
+// simulation on paired episodes), while fixing every observable
+// order makes the result a pure function of the player seed and
+// the state, independent of thread scheduling. workers = 1 (the
+// default) runs the shipped search above with its RNG stream
+// untouched, so every recorded parity claim is unchanged.
 #ifndef NARCADE_MCTS_HPP
 #define NARCADE_MCTS_HPP
 
@@ -63,6 +78,11 @@ struct MctsRootChild {
 struct MctsSearchResult {
     int action = 0;  // kStraight when the root has no children
     std::vector<MctsRootChild> root_children;
+    // Batch width that actually ran (1 for the shipped search;
+    // capped at the simulation budget) and simulations completed.
+    // Root visits sum to simulations_completed.
+    int workers_used = 1;
+    std::int64_t simulations_completed = 0;
 };
 
 // Optional learned leaf evaluation (R-08, Python leaf_evaluator):
@@ -83,13 +103,25 @@ public:
     // validates as Python does: simulations and rollout_steps at
     // least 1, c finite and at least 0.
     MCTSPlayer(int simulations, int rollout_steps, double c,
-               std::int64_t seed);
+               std::int64_t seed, int workers = 1);
     // The same player with a learned leaf evaluator (Python
     // leaf_evaluator=...). A win inside the tree then stops at the
     // path value instead of running the historical sentinel
-    // rollout, exactly as Python does when the hook is set.
+    // rollout, exactly as Python does when the hook is set. A leaf
+    // evaluator is not required to be thread-safe, so combining one
+    // with workers > 1 is refused at construction.
     MCTSPlayer(int simulations, int rollout_steps, double c,
-               std::int64_t seed, MctsLeafEvaluator leaf_evaluator);
+               std::int64_t seed, MctsLeafEvaluator leaf_evaluator,
+               int workers = 1);
+
+    // Configured batch-parallel worker count, 1 to 32 (1 = shipped
+    // search). One player instance is not thread-safe: concurrent
+    // searches need one player per thread, as with the Python
+    // player and its shared RNG stream.
+    int workers() const { return workers_; }
+    // Workers that ran in the most recent search (0 before the
+    // first search).
+    int last_workers_used() const { return last_workers_used_; }
 
     // Evaluator calls in the most recent search (Python
     // last_leaf_evaluations), so a compute ledger can report them
@@ -105,8 +137,13 @@ public:
         return search(state, walls);
     }
 
-    // search() plus the root's children in insertion order, for
-    // differential comparison against the Python reference.
+    // search() plus the root's children, for differential
+    // comparison against the Python reference. Children are in
+    // insertion order (Python dict order) on both paths, since
+    // parallel batches share one tree. A
+    // malformed state (empty or duplicated body, out-of-board
+    // cells or walls, heading outside 0-3, negative steps) throws
+    // std::invalid_argument before any search work.
     MctsSearchResult search_with_stats(const MctsState& state,
                                        const MctsWalls& walls);
 
@@ -131,18 +168,29 @@ private:
                                int heading, const MctsWalls& walls,
                                int w, int h, int action,
                                std::int64_t steps,
-                               std::int64_t max_steps);
+                               std::int64_t max_steps,
+                               PythonRandom& rng);
     double rollout(std::vector<Cell> body, Cell food, int heading,
                    const MctsWalls& walls, int w, int h, double disc0,
                    double gamma, std::int64_t steps,
-                   std::int64_t max_steps);
+                   std::int64_t max_steps, PythonRandom& rng);
+
+    // The shipped search and its batch-parallel form.
+    // search_with_stats validates the state, then dispatches here
+    // (workers = 1) or to the batch-parallel search (workers > 1).
+    MctsSearchResult search_single_tree(const MctsState& state,
+                                        const MctsWalls& walls);
+    MctsSearchResult search_batch_parallel(const MctsState& state,
+                                           const MctsWalls& walls);
 
     int simulations_;
     int rollout_steps_;
     double c_;
     PythonRandom rng_;
     MctsLeafEvaluator leaf_evaluator_;
+    int workers_ = 1;
     std::int64_t last_leaf_evaluations_ = 0;
+    int last_workers_used_ = 0;
 };
 
 }  // namespace narcade

@@ -54,6 +54,11 @@ add_library(narcade_mcts src/mcts.cpp)
 target_include_directories(narcade_mcts PUBLIC include)
 target_link_libraries(narcade_mcts PUBLIC narcade_rng)
 target_compile_options(narcade_mcts PRIVATE -Wall -Wextra)
+# Batch-parallel search (workers > 1, opt-in) runs independent trees
+# on std::thread workers; the thread library is part of the mcts
+# library's public link interface so every consumer links it.
+find_package(Threads REQUIRED)
+target_link_libraries(narcade_mcts PUBLIC Threads::Threads)
 
 add_executable(mcts_diff_runner tests/mcts_diff_runner.cpp)
 target_link_libraries(mcts_diff_runner PRIVATE narcade_mcts narcade_snake)
@@ -98,6 +103,15 @@ add_executable(mcts_timeout_test tests/mcts_timeout_test.cpp)
 target_link_libraries(mcts_timeout_test PRIVATE narcade_mcts)
 target_compile_options(mcts_timeout_test PRIVATE -Wall -Wextra)
 add_test(NAME mcts_timeout COMMAND mcts_timeout_test)
+
+# Batch-parallel MCTS: deterministic seed spawning and merge, budget
+# split and capping, construction refusals, and malformed-state
+# refusal on both paths. No timing assertions; speedup is measured
+# with narcade_bench (mcts --workers), never gated in CTest.
+add_executable(mcts_parallel_unit_test tests/mcts_parallel_unit_test.cpp)
+target_link_libraries(mcts_parallel_unit_test PRIVATE narcade_mcts)
+target_compile_options(mcts_parallel_unit_test PRIVATE -Wall -Wextra)
+add_test(NAME mcts_parallel_unit COMMAND mcts_parallel_unit_test)
 
 find_program(NARCADE_PYTHON3 NAMES python3)
 if(NARCADE_PYTHON3)

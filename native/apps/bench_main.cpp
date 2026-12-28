@@ -12,7 +12,9 @@
 //         (default budget 1,000,000 steps). Includes env construction.
 //   rng   PythonRandom random() draws/sec (default 10,000,000 draws,
 //         seed 12345). The printed sum is the checksum.
-//   mcts  MCTSPlayer searches/sec at simulations=80 on one fixed
+//   mcts  MCTSPlayer searches/sec (default simulations=80, workers=1;
+//         --sims and --workers select the budget and the
+//         deterministic batch-parallel worker count) on one fixed
 //         mid-game state (a 12x12 position reached by playing seed
 //         4242 with GreedyPolicy for up to 60 steps). A fresh player
 //         (seed 31337, rollout_steps=100, c=1.0) per search, so every
@@ -25,6 +27,7 @@
 //   all   Run all four with default budgets.
 //
 // Options: --steps N --draws N --searches N --episodes N --qtable PATH
+//          --sims N --workers N (mcts workload only)
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -155,20 +158,22 @@ narcade::MctsState midgame_state() {
     return st;
 }
 
-int bench_mcts(std::int64_t searches) {
+int bench_mcts(std::int64_t searches, int sims, int workers) {
     const narcade::MctsState st = midgame_state();
     const narcade::MctsWalls walls;
     long long action_sum = 0;
     const auto t0 = Clock::now();
     for (std::int64_t i = 0; i < searches; ++i) {
-        narcade::MCTSPlayer player(80, 100, 1.0, 31337);
+        narcade::MCTSPlayer player(sims, 100, 1.0, 31337, workers);
         action_sum += player.search(st, walls);
     }
     const auto t1 = Clock::now();
     const double dt = elapsed_s(t0, t1);
-    std::printf("mcts: searches=%lld sims=80 body_len=%zu wall=%.3fs "
-                "rate=%.1f searches/s checksum(action_sum)=%lld\n",
-                static_cast<long long>(searches), st.body.size(), dt,
+    std::printf("mcts: searches=%lld sims=%d workers=%d body_len=%zu "
+                "wall=%.3fs rate=%.1f searches/s "
+                "checksum(action_sum)=%lld\n",
+                static_cast<long long>(searches), sims, workers,
+                st.body.size(), dt,
                 static_cast<double>(searches) / dt, action_sum);
     return 0;
 }
@@ -226,6 +231,8 @@ int main(int argc, char** argv) {
     std::int64_t draws = 10000000;
     std::int64_t searches = 200;
     int episodes = 200;
+    int sims = 80;
+    int workers = 1;
     std::string qtable = "runs/qtable.json";
     for (int i = 2; i + 1 < argc; i += 2) {
         const std::string flag = argv[i];
@@ -237,6 +244,10 @@ int main(int argc, char** argv) {
             searches = parse_i64(argv[i + 1]);
         } else if (flag == "--episodes") {
             episodes = static_cast<int>(parse_i64(argv[i + 1]));
+        } else if (flag == "--sims") {
+            sims = static_cast<int>(parse_i64(argv[i + 1]));
+        } else if (flag == "--workers") {
+            workers = static_cast<int>(parse_i64(argv[i + 1]));
         } else if (flag == "--qtable") {
             qtable = argv[i + 1];
         } else {
@@ -252,7 +263,7 @@ int main(int argc, char** argv) {
             return bench_rng(draws);
         }
         if (cmd == "mcts") {
-            return bench_mcts(searches);
+            return bench_mcts(searches, sims, workers);
         }
         if (cmd == "eval") {
             return bench_eval(episodes, qtable);
@@ -260,7 +271,7 @@ int main(int argc, char** argv) {
         if (cmd == "all") {
             bench_env(steps);
             bench_rng(draws);
-            bench_mcts(searches);
+            bench_mcts(searches, sims, workers);
             bench_eval(episodes, qtable);
             return 0;
         }

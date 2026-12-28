@@ -142,7 +142,14 @@ MctsWalls parse_walls(const py::object& walls) {
 
 int mcts_search(MCTSPlayer& player, const py::object& env,
                 const py::object& walls) {
-    return player.search(snapshot_state(env), parse_walls(walls));
+    const MctsState state = snapshot_state(env);
+    const MctsWalls wall_set = parse_walls(walls);
+    // The search itself touches no Python objects, so release the
+    // GIL for its duration: batch-parallel worker threads then run
+    // without blocking other Python threads, and a long
+    // single-tree search stops freezing the interpreter too.
+    py::gil_scoped_release release;
+    return player.search(state, wall_set);
 }
 
 // Adapt a Python value_fn(body, food, heading, walls, width,
@@ -609,13 +616,17 @@ PYBIND11_MODULE(narcade_native, m) {
           py::arg("qtable"), py::arg("env"));
 
     py::class_<MCTSPlayer>(m, "MCTSPlayer")
-        .def(py::init<int, int, double, std::int64_t>(),
+        .def(py::init<int, int, double, std::int64_t, int>(),
              py::arg("simulations") = 300, py::arg("rollout_steps") = 100,
-             py::arg("c") = 1.0, py::arg("seed") = 0)
+             py::arg("c") = 1.0, py::arg("seed") = 0,
+             py::arg("workers") = 1)
         .def("search", &mcts_search, py::arg("env"),
              py::arg("walls") = py::none())
         .def("act", &mcts_search, py::arg("env"),
-             py::arg("walls") = py::none());
+             py::arg("walls") = py::none())
+        .def_property_readonly("workers", &MCTSPlayer::workers)
+        .def_property_readonly("last_workers_used",
+                               &MCTSPlayer::last_workers_used);
 
     // Geometric transforms (narcade.transforms port): dihedral
     // state/action transforms, egocentric encoding with its global

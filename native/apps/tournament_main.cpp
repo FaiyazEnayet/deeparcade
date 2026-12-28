@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -22,8 +23,8 @@ void print_usage(const char* argv0) {
     std::cout
         << "usage: " << argv0
         << " [--player NAME]... [--rounds R] [--seeds-per-round S]\n"
-        << "       [--seed0 S] [--sims M] [--qtable PATH] "
-           "[--weights PATH]\n"
+        << "       [--seed0 S] [--sims M] [--mcts-workers W]\n"
+        << "       [--qtable PATH] [--weights PATH]\n"
         << "       [--width W] [--height H] [--out PATH]\n"
         << "Players (evaluate.py's roster order is kept for any "
            "subset):\n"
@@ -31,11 +32,41 @@ void print_usage(const char* argv0) {
            "(alias mcts)\n"
         << "Defaults: all five players, rounds=3, seeds-per-round=10, "
            "seed0=5000,\n"
-        << "  sims=80, qtable=runs/qtable.json, "
+        << "  sims=80, mcts-workers=1 (deterministic batch-parallel "
+           "search when > 1),\n"
+        << "  qtable=runs/qtable.json, "
            "weights=runs/dqn_weights.json,\n"
         << "  width=height=12, out=runs/tournament.json "
            "(\"--out -\" writes to stdout).\n"
         << "Scope: " << narcade::tournament_scope() << "\n";
+}
+
+// Numeric flags parse strictly: the whole value must be one
+// integer in range. std::stoi alone used to abort the process on
+// a non-numeric value and silently accept trailing junk ("3x").
+long long parse_int(const std::string& value, const char* flag) {
+    try {
+        std::size_t used = 0;
+        const long long parsed = std::stoll(value, &used);
+        if (used != value.size()) {
+            throw std::invalid_argument("trailing characters");
+        }
+        return parsed;
+    } catch (const std::exception&) {
+        std::cerr << "invalid integer for " << flag << ": " << value
+                  << "\n";
+        std::exit(2);
+    }
+}
+
+int parse_int32(const std::string& value, const char* flag) {
+    const long long parsed = parse_int(value, flag);
+    if (parsed < -2147483648LL || parsed > 2147483647LL) {
+        std::cerr << "integer out of range for " << flag << ": " << value
+                  << "\n";
+        std::exit(2);
+    }
+    return static_cast<int>(parsed);
 }
 
 std::string canonical(const std::string& name) {
@@ -69,21 +100,24 @@ int main(int argc, char** argv) {
         if (arg == "--player") {
             requested.push_back(canonical(next("--player")));
         } else if (arg == "--rounds") {
-            config.rounds = std::stoi(next("--rounds"));
+            config.rounds = parse_int32(next("--rounds"), "--rounds");
         } else if (arg == "--seeds-per-round") {
-            config.seeds_per_round = std::stoi(next("--seeds-per-round"));
+            config.seeds_per_round = parse_int32(next("--seeds-per-round"), "--seeds-per-round");
         } else if (arg == "--seed0") {
-            config.seed0 = std::stoll(next("--seed0"));
+            config.seed0 = parse_int(next("--seed0"), "--seed0");
         } else if (arg == "--sims") {
-            config.mcts_sims = std::stoi(next("--sims"));
+            config.mcts_sims = parse_int32(next("--sims"), "--sims");
+        } else if (arg == "--mcts-workers") {
+            config.mcts_workers =
+                parse_int32(next("--mcts-workers"), "--mcts-workers");
         } else if (arg == "--qtable") {
             qtable_path = next("--qtable");
         } else if (arg == "--weights") {
             weights_path = next("--weights");
         } else if (arg == "--width") {
-            config.width = std::stoi(next("--width"));
+            config.width = parse_int32(next("--width"), "--width");
         } else if (arg == "--height") {
-            config.height = std::stoi(next("--height"));
+            config.height = parse_int32(next("--height"), "--height");
         } else if (arg == "--out") {
             out_path = next("--out");
         } else if (arg == "--help" || arg == "-h") {
@@ -101,6 +135,19 @@ int main(int argc, char** argv) {
     // it, exactly as in the evaluator CLI).
     const std::vector<std::string> kOrder = {"random", "greedy", "rookie",
                                              "pro", "grandmaster"};
+    for (const std::string& name : requested) {
+        if (std::find(kOrder.begin(), kOrder.end(), name) ==
+            kOrder.end()) {
+            std::cerr << "unknown player: " << name << "\n";
+            print_usage(argv[0]);
+            return 2;
+        }
+        if (std::count(requested.begin(), requested.end(), name) > 1) {
+            std::cerr << "duplicate player: " << name << "\n";
+            print_usage(argv[0]);
+            return 2;
+        }
+    }
     std::vector<std::string> roster;
     for (const std::string& name : kOrder) {
         if (requested.empty() ||
@@ -127,7 +174,8 @@ int main(int argc, char** argv) {
             }
             players.push_back(narcade::make_tournament_player(
                 name, config.mcts_sims, qtable_loaded ? &qtable : nullptr,
-                weights_loaded ? &weights : nullptr));
+                weights_loaded ? &weights : nullptr,
+                config.mcts_workers));
         }
 
         const narcade::TournamentResult result =
