@@ -9,14 +9,20 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
 #include <condition_variable>
+#endif
 #include <exception>
 #include <functional>
 #include <memory>
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
 #include <mutex>
+#endif
 #include <optional>
 #include <stdexcept>
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
 #include <thread>
+#endif
 #include <utility>
 
 namespace narcade {
@@ -461,6 +467,9 @@ MctsSearchResult MCTSPlayer::search_single_tree(const MctsState& state,
 
 MctsSearchResult MCTSPlayer::search_batch_parallel(
     const MctsState& state, const MctsWalls& walls) {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    return search_single_tree(state, walls);
+#else
     // Batch-parallel shared-tree search. Each batch runs up to
     // `workers` simulations: selection and expansion for the batch
     // run sequentially in batch order on the master RNG stream,
@@ -733,6 +742,7 @@ MctsSearchResult MCTSPlayer::search_batch_parallel(
     }
     result.action = best_a;
     return result;
+#endif
 }
 
 MctsSearchResult MCTSPlayer::search_with_stats(const MctsState& state,
