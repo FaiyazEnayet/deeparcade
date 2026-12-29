@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DeepArcade WASM Arena</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div>
+        <h1>DeepArcade WASM Arena</h1>
+        <div class="subtitle">Native C++20 Snake, MCTS, and DQN inference in the browser</div>
+      </div>
+      <div class="subtitle mono" id="statusBadge">Loading module...</div>
+    </header>
+
+    <div class="banner" id="errorBanner" role="alert"></div>
+
+    <div class="layout">
+      <section class="panel">
+        <canvas id="boardCanvas" width="480" height="480"></canvas>
+        <div class="stats-row">
+          <div class="stat">
+            <div class="stat-label">Score</div>
+            <div class="stat-value" id="statScore">0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Steps</div>
+            <div class="stat-value" id="statSteps">0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Last ms</div>
+            <div class="stat-value" id="statLatency">0.0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">State</div>
+            <div class="stat-value" id="statState">Ready</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel controls">
+        <div class="btn-row">
+          <button id="btnPlay" class="primary">Play</button>
+          <button id="btnPause" disabled>Pause</button>
+          <button id="btnStep">Step</button>
+          <button id="btnReset">Reset</button>
+        </div>
+
+        <div class="field">
+          <label for="agentSelect">Agent</label>
+          <select id="agentSelect">
+            <option value="mcts">MCTS (native C++)</option>
+            <option value="dqn">DQN (12x12 weights)</option>
+            <option value="human">Human (WASD / Arrows)</option>
+          </select>
+          <span class="mono" id="agentNote">UCT</span>
+        </div>
+
+        <div class="field">
+          <label for="simRange">Simulations</label>
+          <input id="simRange" type="range" min="16" max="400" step="16" value="128" />
+          <span class="mono" id="simVal">128</span>
+        </div>
+
+        <div class="field">
+          <label for="cRange">Exploration c</label>
+          <input id="cRange" type="range" min="0" max="3" step="0.1" value="1.0" />
+          <span class="mono" id="cVal">1.0</span>
+        </div>
+
+        <div class="field">
+          <label for="seedInput">Seed</label>
+          <input id="seedInput" type="number" value="42" />
+          <button id="btnMaze" type="button">Toggle Maze</button>
+        </div>
+
+        <div class="file-row">
+          <label for="dqnFile">DQN JSON:</label>
+          <input id="dqnFile" type="file" accept=".json,application/json" />
+        </div>
+
+        <div>
+          <div class="viz-title" id="vizTitle">Move Visit Counts (MCTS)</div>
+          <div class="bar-list" id="visitBars"></div>
+        </div>
+
+        <p class="hint">
+          Actions are relative to snake heading: Straight (0), Left (1), Right (2).
+          In Human mode, arrow keys or WASD steer relative to the board.
+        </p>
+      </section>
+    </div>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
