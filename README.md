@@ -19,7 +19,7 @@
 
 DeepArcade is a C++20-first Snake arcade, with Python second for training, reference parity, and tooling. It pits five very different players against the same seeded games: a random mover, a greedy heuristic, tabular Q-learning trained over 30,000 episodes, deep Q-networks trained for 300,000 steps (a flat MLP, plus plain and residual CNNs that read the board as spatial channels), and MCTS searching from the current position. The learned agents are genuinely trained rather than scripted, and every score in this README comes from recorded evaluation episodes, not showcase runs.
 
-The live [playable Snake game](https://faiyazenayet.github.io/deeparcade/docs/game.html) runs client-side with exported policy weights, while the C++/WASM bridge in `native/wasm/` and `web/wasm/` compiles the C++20 Snake, MCTS, and DQN inference engine via Emscripten so native agents can run directly in the browser with no backend server (built with `native/wasm/build.sh`).
+The live [playable Snake game](https://faiyazenayet.github.io/deeparcade/docs/game.html) runs client-side with exported policy weights, while the C++/WASM bridge in `native/wasm/` and `web/wasm/` compiles the C++20 Snake, MCTS, and DQN inference engine via Emscripten so native agents run directly in the browser with no backend server.
 
 <p align="center"><a href="https://faiyazenayet.github.io/deeparcade/docs/dashboard.html"><img src="docs/demo.gif?v=showcase-20261017b" alt="DeepArcade demo"></a></p>
 
