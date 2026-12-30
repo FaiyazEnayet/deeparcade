@@ -3,12 +3,12 @@
 <h1 align="center">DeepArcade</h1>
 
 <p align="center">
-  <a href="https://github.com/FaiyazEnayet/deeparcade/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/FaiyazEnayet/deeparcade/ci.yml?branch=main&amp;label=Python%20CI&amp;style=flat-square&amp;labelColor=24292f" alt="Python CI status"></a>
   <a href="https://github.com/FaiyazEnayet/deeparcade/actions/workflows/native.yml"><img src="https://img.shields.io/github/actions/workflow/status/FaiyazEnayet/deeparcade/native.yml?branch=main&amp;label=Native%20CI&amp;style=flat-square&amp;labelColor=24292f" alt="Native CI status"></a>
+  <a href="https://github.com/FaiyazEnayet/deeparcade/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/FaiyazEnayet/deeparcade/ci.yml?branch=main&amp;label=Python%20CI&amp;style=flat-square&amp;labelColor=24292f" alt="Python CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d4c277?style=flat-square&amp;labelColor=24292f" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&amp;labelColor=24292f" alt="Python 3.10 or newer">
   <img src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&amp;labelColor=24292f" alt="C++20">
-  <img src="https://img.shields.io/badge/built%20with-PyTorch%20%2B%20browser%20inference-301934?style=flat-square&amp;labelColor=24292f" alt="Built with PyTorch and browser inference">
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&amp;labelColor=24292f" alt="Python 3.10 or newer">
+  <img src="https://img.shields.io/badge/built%20with-C%2B%2B20%20%2B%20PyTorch-301934?style=flat-square&amp;labelColor=24292f" alt="Built with C++20 and PyTorch">
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
   <a href="#run-locally"><img src="https://img.shields.io/badge/Run-Locally-13251b?style=for-the-badge&amp;labelColor=0b1410" alt="Run it locally"></a>
 </p>
 
-DeepArcade is a Snake arcade that pits five very different players against the same seeded games: a random mover, a greedy heuristic, tabular Q-learning trained over 30,000 episodes, deep Q-networks trained for 300,000 steps (a flat MLP, plus plain and residual CNNs that read the board as spatial channels), and MCTS searching from the current position. The learned agents are genuinely trained rather than scripted, and every score in this README comes from recorded evaluation episodes, not showcase runs.
+DeepArcade is a C++20-first Snake arcade, with Python second for training, reference parity, and tooling. It pits five very different players against the same seeded games: a random mover, a greedy heuristic, tabular Q-learning trained over 30,000 episodes, deep Q-networks trained for 300,000 steps (a flat MLP, plus plain and residual CNNs that read the board as spatial channels), and MCTS searching from the current position. The learned agents are genuinely trained rather than scripted, and every score in this README comes from recorded evaluation episodes, not showcase runs.
 
 <p align="center"><a href="https://faiyazenayet.github.io/deeparcade/docs/dashboard.html"><img src="docs/demo.gif?v=showcase-20261017b" alt="DeepArcade demo"></a></p>
 
@@ -85,20 +85,22 @@ The dashboard shows the matched comparison with its confidence intervals, the re
 ## Run locally
 
 
+Build and test the C++20 engine first:
+
+```sh
+cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
+cmake --build native/build -j
+ctest --test-dir native/build --output-on-failure
+```
+
+Python is second, for training, reference parity, tests, and the browser build:
+
 ```sh
 python -m pip install -e ".[dev]"
 python -m pip install -r portfolio_ui/requirements.txt
 python -m pytest tests -q
 python scripts/make_game.py
 python scripts/make_dashboard.py
-```
-
-The native C++ engine builds and tests separately:
-
-```sh
-cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
-cmake --build native/build -j
-ctest --test-dir native/build --output-on-failure
 ```
 
 With the pybind11 extension built, `NARCADE_NATIVE=1` switches the Python package to the native backend.
@@ -121,9 +123,9 @@ flowchart LR
   N0["Seeded Snake environment"] --> N6["Native C++ engine (native/)"]
 ```
 
-## Native C++ engine
+## C++ engine
 
-DeepArcade includes a native C++20 engine under `native/` as an optional backend. It implements the Snake environment, a CPython-compatible RNG, the tabular policies and Q-learning agent, MCTS, the evaluation protocol, the training protocol, move-level trace instrumentation, DQN and CNN inference over the exported JSON weights, frozen value estimator inference for the value-guided search arms, and a tournament runner that plays repeated round-robin rounds of paired episodes between all five players and computes Elo standings. Python remains the reference and the default; the native backend is enabled with `NARCADE_NATIVE=1` once the pybind11 extension is built.
+DeepArcade is primarily C++20, with the native engine under `native/` first and Python second for training, reference parity, and tooling. It implements the Snake environment, a CPython-compatible RNG, the tabular policies and Q-learning agent, MCTS, the evaluation protocol, the training protocol, move-level trace instrumentation, DQN and CNN inference over the exported JSON weights, frozen value estimator inference for the value-guided search arms, and a tournament runner that plays repeated round-robin rounds of paired episodes between all five players and computes Elo standings. Python remains the reference for training and parity, and the Python package uses the native backend when `NARCADE_NATIVE=1` is set after the pybind11 extension is built.
 
 Parity is enforced, not assumed. Golden fixtures generated from the Python reference (`native/golden/`, regenerable with `tools/native_reference.py`) pin the behavior, and the C++ runners replay frozen corpora against them: 111,032 Snake transitions, 36,129 policy states, 1,039 MCTS searches with bit-exact root values, 404 further MCTS searches on maze-mode wall layouts (the browser game's walled arena, 977 root children, also bit-exact), 200 evaluation episodes, the full 30,000-episode training protocol, and 13,824 DQN states with complete action agreement. The division of work is explicit: DQN training stays in Python (the native side handles DQN inference), and the native evaluator covers the non-neural players, which its report states in a scope field. The `regen_check` CTest regenerates the fixtures from the Python reference and byte-compares them, and `meta_check` (`native/tests/meta_check.cmake`) verifies each golden file's SHA-256 against `native/golden/meta.json`.
 
@@ -152,7 +154,7 @@ native/build/narcade_tournament --mcts-workers 4 --out runs/tournament.json
 
 ## Code and data
 
-`src/narcade/` contains the Snake environment and agents. `native/` contains the C++ engine: environment, RNG, policies, MCTS with an opt-in learned leaf evaluator and deterministic batch-parallel search, the value-guided search arms and study contract, evaluator, trainer, DQN and CNN inference and frozen value estimator inference, with golden corpora under `native/golden/`. `runs/eval.json` stores the evaluation, and its statistics section carries paired bootstrap intervals with win/draw/loss counts next to every ranking. `scripts/statistical_benchmark.py` is the shared benchmark behind that section: it ranks policies from stored per-episode rows, checks the train and test splits are disjoint, and refuses model selection on the final test split, so the evaluation, diagnosis and move-level scripts report uncertainty the same way. `runs/artifact_manifest.json` pins the SHA-256 hash and production metadata (architecture, seed, steps, evaluation protocol) of the qtable, policy, DQN weights, evaluation and diagnosis artifacts, and `scripts/make_game.py` verifies the artifacts against it before injecting policy data. `runs/model_cards.json` collects one compact model card per evaluated agent: its kind (baseline, heuristic, learned or search), the training record, the checkpoint and export hashes cross-checked against the hashes the evaluator recorded, the evaluation figures and a measured inference cost per decision; `scripts/model_cards.py` builds and verifies the cards, and its smoke command trains tiny Q-learning and DQN models and rebuilds verifiable cards end to end. `web/game.html` is the browser template.
+`native/` contains the primary C++ engine, and `src/narcade/` contains the Python Snake environment and agents. The C++ engine includes the environment, RNG, policies, MCTS with an opt-in learned leaf evaluator and deterministic batch-parallel search, the value-guided search arms and study contract, evaluator, trainer, DQN and CNN inference and frozen value estimator inference, with golden corpora under `native/golden/`. `runs/eval.json` stores the evaluation, and its statistics section carries paired bootstrap intervals with win/draw/loss counts next to every ranking. `scripts/statistical_benchmark.py` is the shared benchmark behind that section: it ranks policies from stored per-episode rows, checks the train and test splits are disjoint, and refuses model selection on the final test split, so the evaluation, diagnosis and move-level scripts report uncertainty the same way. `runs/artifact_manifest.json` pins the SHA-256 hash and production metadata (architecture, seed, steps, evaluation protocol) of the qtable, policy, DQN weights, evaluation and diagnosis artifacts, and `scripts/make_game.py` verifies the artifacts against it before injecting policy data. `runs/model_cards.json` collects one compact model card per evaluated agent: its kind (baseline, heuristic, learned or search), the training record, the checkpoint and export hashes cross-checked against the hashes the evaluator recorded, the evaluation figures and a measured inference cost per decision; `scripts/model_cards.py` builds and verifies the cards, and its smoke command trains tiny Q-learning and DQN models and rebuilds verifiable cards end to end. `web/game.html` is the browser template.
 
 
 ## Scope
