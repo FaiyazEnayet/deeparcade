@@ -801,3 +801,26 @@ target_link_libraries(arena_profiler_e2e_test
                               narcade_statistics)
 target_compile_options(arena_profiler_e2e_test PRIVATE -Wall -Wextra)
 add_test(NAME arena_profiler_e2e COMMAND arena_profiler_e2e_test)
+
+# --- Compute-budget Elo/ms Pareto study -------------------------------
+# Reuses narcade_arena, narcade_planning_tradeoff, narcade_statistics,
+# narcade_tournament, and narcade_diagnostics to evaluate fixed-inference
+# and deadline-budgeted MCTS policies across CPU-millisecond budgets with
+# Bradley-Terry bootstrap 95% Elo confidence intervals.
+add_library(narcade_elo_pareto src/elo_pareto.cpp)
+target_include_directories(narcade_elo_pareto PUBLIC include)
+target_link_libraries(narcade_elo_pareto
+                      PUBLIC narcade_arena narcade_planning_tradeoff
+                             narcade_statistics narcade_diagnostics)
+target_compile_options(narcade_elo_pareto PRIVATE -Wall -Wextra)
+
+add_executable(narcade_elo_pareto_app apps/elo_pareto_main.cpp)
+set_target_properties(narcade_elo_pareto_app PROPERTIES
+                      OUTPUT_NAME narcade_elo_pareto)
+target_link_libraries(narcade_elo_pareto_app PRIVATE narcade_elo_pareto)
+target_compile_options(narcade_elo_pareto_app PRIVATE -Wall -Wextra)
+
+add_executable(elo_pareto_unit_test tests/elo_pareto_unit_test.cpp)
+target_link_libraries(elo_pareto_unit_test PRIVATE narcade_elo_pareto)
+target_compile_options(elo_pareto_unit_test PRIVATE -Wall -Wextra)
+add_test(NAME elo_pareto_unit COMMAND elo_pareto_unit_test)
