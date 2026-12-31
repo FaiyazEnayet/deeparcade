@@ -115,10 +115,10 @@ function drawBoard(snap) {
   const cellW = size / snap.width;
   const cellH = size / snap.height;
 
-  ctx.fillStyle = "#080b10";
+  ctx.fillStyle = "#0c1b13";
   ctx.fillRect(0, 0, size, size);
 
-  ctx.strokeStyle = "#16202b";
+  ctx.strokeStyle = "#193224";
   ctx.lineWidth = 1;
   for (let r = 0; r <= snap.height; r += 1) {
     ctx.beginPath();
@@ -134,7 +134,7 @@ function drawBoard(snap) {
   }
 
   // Maze walls
-  ctx.fillStyle = "#334155";
+  ctx.fillStyle = "#4a6b50";
   for (const [r, c] of snap.walls) {
     ctx.fillRect(c * cellW + 1, r * cellH + 1, cellW - 2, cellH - 2);
   }
@@ -142,7 +142,7 @@ function drawBoard(snap) {
   // Food
   if (snap.food) {
     const [fr, fc] = snap.food;
-    ctx.fillStyle = "#fb7185";
+    ctx.fillStyle = "#ee9d94";
     ctx.beginPath();
     ctx.arc(
       (fc + 0.5) * cellW,
@@ -158,13 +158,13 @@ function drawBoard(snap) {
   for (let i = 0; i < snap.body.length; i += 1) {
     const [r, c] = snap.body[i];
     const isHead = i === snap.body.length - 1;
-    ctx.fillStyle = isHead ? "#38bdf8" : "#10b981";
+    ctx.fillStyle = isHead ? "#e4cb78" : "#9ad7ac";
     const pad = isHead ? 2 : 4;
     ctx.fillRect(c * cellW + pad, r * cellH + pad, cellW - 2 * pad, cellH - 2 * pad);
 
     if (isHead) {
       const [dr, dc] = HEADING_DELTAS[snap.heading] || [0, 1];
-      ctx.fillStyle = "#082f49";
+      ctx.fillStyle = "#0b1410";
       ctx.beginPath();
       ctx.arc(
         (c + 0.5 + dc * 0.2) * cellW,
