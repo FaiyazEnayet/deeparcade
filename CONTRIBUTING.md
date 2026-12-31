@@ -4,17 +4,7 @@ Thanks for your interest in DeepArcade. Contributions that make the players stro
 
 ## Getting set up
 
-DeepArcade is primarily C++20, with Python 3.10 or newer second for
-training, reference parity, and tooling. From a fresh clone, build and
-test the C++ engine first:
-
-```sh
-cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
-cmake --build native/build -j
-ctest --test-dir native/build --output-on-failure
-```
-
-Then set up Python:
+DeepArcade targets Python 3.10 or newer. From a fresh clone:
 
 ```sh
 python -m pip install -e ".[dev]"
@@ -22,8 +12,19 @@ python -m pip install -r portfolio_ui/requirements.txt
 python -m pytest tests -q
 ```
 
-CI runs separate Native and Python workflows on every pull request, so
-run both suites locally before opening one.
+The test suite is the same one CI runs on every pull request, so a
+green local run is a good predictor of a green CI run.
+
+The native C++ engine builds and tests separately:
+
+```sh
+cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
+cmake --build native/build -j
+ctest --test-dir native/build --output-on-failure
+```
+
+CI runs a separate Native workflow on every pull request, so run the
+native suite locally before opening one that touches `native/`.
 
 ## How to contribute
 
@@ -37,8 +38,7 @@ run both suites locally before opening one.
 4. Update the documentation in the same pull request when behavior
    changes, including the README and `CHANGELOG.md` where they state
    the behavior you changed.
-5. Make sure the C++ CTest suite and `python -m pytest tests -q` pass,
-   then open the pull
+5. Make sure `python -m pytest tests -q` passes, then open the pull
    request against `main` with a clear description of what changed and
    why.
 
@@ -74,7 +74,7 @@ are all welcome.
 
 ## Code style
 
-Match the style of the surrounding code: plain C++20 or Python, clear names,
+Match the style of the surrounding code: plain Python, clear names,
 docstrings that state what a function guarantees, and tests that pin
 behavior with known answers where possible. There is no separate
 formatter config in the repository, so consistency with nearby code is
