@@ -26,8 +26,8 @@ if [[ "${MODE}" == "--native-test" ]]; then
   exit 0
 fi
 
-if ! command -v emcc >/dev/null 2>&1; then
-  echo "error: emcc not found in PATH." >&2
+if ! command -v em++ >/dev/null 2>&1; then
+  echo "error: em++ not found in PATH." >&2
   echo "Install Emscripten (emsdk) or run: $0 --native-test" >&2
   exit 1
 fi
@@ -36,7 +36,7 @@ mkdir -p "${OUT_DIR}"
 
 EXPORTED_FUNCS='["_malloc","_free","_narcade_arena_create","_narcade_arena_destroy","_narcade_arena_reset","_narcade_arena_step","_narcade_arena_set_walls","_narcade_arena_mcts_search","_narcade_arena_dqn_load","_narcade_arena_dqn_act","_narcade_arena_snapshot_json","_narcade_arena_last_error"]'
 
-emcc -std=c++20 -O3 -ffp-contract=off \
+em++ -std=c++20 -O3 -ffp-contract=off \
   -Wall -Wextra \
   -I"${ROOT_DIR}/native/include" \
   -I"${ROOT_DIR}/native/wasm" \
