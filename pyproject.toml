@@ -5,16 +5,16 @@ description = "Snake arcade game with genuinely trained AI opponents (Q-learning
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-dependencies = ["beautifulsoup4>=4.11", 
+dependencies = [
     "numpy>=1.24",
-    "torch>=2.0",
     "matplotlib>=3.6",
     "plotly>=5.15",
     "pillow>=10.0",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+train = ["torch>=2.0"]
+dev = ["pytest>=8", "beautifulsoup4>=4.11"]
 
 [build-system]
 requires = ["setuptools>=61"]
