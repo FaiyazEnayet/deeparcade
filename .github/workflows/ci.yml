@@ -17,7 +17,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install pytest
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          if [ -f pyproject.toml ]; then pip install -e ".[dev]" 2>/dev/null || pip install -e .; fi
+          if [ -f pyproject.toml ]; then pip install -e ".[dev,train]"; fi
       - name: Run tests
         run: python -m pytest tests/ -q
   wasm:
@@ -26,3 +26,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run native WASM bridge test
         run: bash native/wasm/build.sh --native-test
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: "latest"
+      - name: Verify Emscripten WASM build
+        run: bash native/wasm/build.sh

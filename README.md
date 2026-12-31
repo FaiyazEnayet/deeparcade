@@ -82,6 +82,14 @@ The current paired-pool record in `runs/eval.json` reports a Grandmaster mean of
 
 The dashboard shows the matched comparison with its confidence intervals, the recorded training curves, and the legacy records under their own labels. The game embeds the residual CNN seed 9 weights and runs the forward pass locally in the browser, with the frozen MLP still available in the model selector. The animation at the top of this README is a real residual CNN rollout.
 
+| Page | Role |
+| :--- | :--- |
+| `docs/game.html` | Published standalone browser game served on GitHub Pages with embedded residual CNN seed 9 weights. |
+| `web/game.html` | Source HTML template used by `scripts/make_game.py` to generate `docs/game.html`. |
+| `web/wasm/index.html` | Interactive WebAssembly arena running native C++20 Snake, MCTS, and DQN inference directly in the browser. |
+
+In `v1.5.0`, the native C++20 compute-budget Elo Pareto study (`runs/elo_ms_pareto.md`, 120 paired episodes, 540 matches) confirms clear scaling along the Bradley-Terry Elo frontier: `greedy` delivers 1169.0 BT Elo [1106.5, 1231.2] in 0.0001 ms, `mcts_1.00ms` reaches 1452.7 BT Elo [1380.5, 1527.6] (mean score 35.33) and is selected under the 5.00 ms p95 latency budget, and `mcts_2.00ms` tops the frontier at 1520.8 BT Elo [1453.2, 1600.6] (mean score 38.58, 3.2143 ms mean decision time).
+
 ## Run locally
 
 ```sh
