@@ -206,6 +206,70 @@ int main() {
         check(threw, "ragged block throws");
     }
 
+
+    // Zero-sum Elo conservation, pair-record symmetry, and paired-seed reproducibility
+    // across a deterministic 5-player multi-episode score block.
+    {
+        const std::vector<std::string> roster = {"p0", "p1", "p2", "p3", "p4"};
+        const OrderedResults block = {
+            {"p0", {12, 8, 15, 7, 10, 11}},
+            {"p1", {9, 8, 14, 13, 10, 6}},
+            {"p2", {15, 11, 10, 9, 12, 11}},
+            {"p3", {5, 6, 10, 7, 8, 9}},
+            {"p4", {12, 14, 9, 11, 10, 13}},
+        };
+        EloTable t1(roster);
+        EloTable t2(roster);
+        narcade::play_score_block(t1, block);
+        narcade::play_score_block(t2, block);
+
+        double rating_sum = 0.0;
+        for (std::size_t i = 0; i < roster.size(); ++i) {
+            rating_sum += t1.ratings()[i];
+            // Paired-seed bit-exact reproducibility.
+            check(t1.ratings()[i] == t2.ratings()[i], "paired-seed raw rating bit-exact");
+            check(t1.ratings_rounded()[i] == t2.ratings_rounded()[i], "paired-seed rounded rating exact");
+            check(t1.totals()[i].wins == t2.totals()[i].wins &&
+                      t1.totals()[i].draws == t2.totals()[i].draws &&
+                      t1.totals()[i].losses == t2.totals()[i].losses,
+                  "paired-seed record exact");
+
+            // Pair-record symmetry and row-sum conservation.
+            std::int64_t row_w = 0, row_d = 0, row_l = 0;
+            for (std::size_t j = 0; j < roster.size(); ++j) {
+                const auto& ij = t1.pair_records()[i][j];
+                const auto& ji = t1.pair_records()[j][i];
+                check(ij.wins == ji.losses && ij.losses == ji.wins && ij.draws == ji.draws,
+                      "pair record mirror symmetry");
+                row_w += ij.wins;
+                row_d += ij.draws;
+                row_l += ij.losses;
+            }
+            check(row_w == t1.totals()[i].wins &&
+                      row_d == t1.totals()[i].draws &&
+                      row_l == t1.totals()[i].losses,
+                  "pair record row sums match totals");
+        }
+        check_near(rating_sum, 1200.0 * static_cast<double>(roster.size()),
+                   "zero-sum Elo conservation across 5-player block");
+    }
+
+    // Two-player order-reversal anti-symmetry: swapping players mirrors Elo and records.
+    {
+        EloTable ab({"a", "b"});
+        EloTable ba({"b", "a"});
+        const std::vector<int> s_a = {10, 4, 7, 13, 6};
+        const std::vector<int> s_b = {6, 4, 9, 8, 6};
+        narcade::play_score_block(ab, {{"a", s_a}, {"b", s_b}});
+        narcade::play_score_block(ba, {{"b", s_b}, {"a", s_a}});
+        check_near(ab.ratings()[0], ba.ratings()[1], "swap anti-symmetry player a");
+        check_near(ab.ratings()[1], ba.ratings()[0], "swap anti-symmetry player b");
+        check(ab.totals()[0].wins == ba.totals()[1].wins &&
+                  ab.totals()[0].draws == ba.totals()[1].draws &&
+                  ab.totals()[0].losses == ba.totals()[1].losses,
+              "swap anti-symmetry records");
+    }
+
     if (failures != 0) {
         std::cout << "tournament_unit_test: " << failures << " failure(s)\n";
         return 1;
